@@ -19,12 +19,10 @@ import {
 } from './ui/modalView.js';
 import { createVoiceController } from './ui/voiceControls.js';
 */
+/* [Previous Step 8 imports — updated to ?v=9 and active WebSocketAdapter in Step 9]
 import { PeerJSAdapter } from './network/peerjsAdapter.js?v=8';
-// [Step 2] Phase 2 server migration only swaps PeerJSAdapter above for WebSocketAdapter:
-// import { WebSocketAdapter } from './network/wsAdapter.js';
 import { PHASES } from './engine/stateMachine.js?v=8';
 import { renderHomeScreen, renderLobbyScreen } from './ui/lobbyView.js?v=8';
-// [Step 3 — Core Gameplay UI & Webchat] Added gameplay, persistent chat, and modal views
 import { renderGameScreen } from './ui/gameView.js?v=8';
 import { createChatPanel } from './ui/chatPanel.js?v=8';
 import {
@@ -32,8 +30,28 @@ import {
   showMrWhiteGuessModal,
   showNoticeModal,
 } from './ui/modalView.js?v=8';
-// [Step 4 — Built-in WebRTC Voice & Polish] Added persistent voice controller
 import { createVoiceController } from './ui/voiceControls.js?v=8';
+*/
+import { PeerJSAdapter } from './network/peerjsAdapter.js?v=9';
+// [Step 9 — Phase 2 Node.js + WebSocket Server] Active WebSocketAdapter for dedicated server mode
+import {
+  WebSocketAdapter,
+  loadSavedWsUrl,
+  normalizeWsUrl,
+  saveWsUrl,
+} from './network/wsAdapter.js?v=9';
+import { PHASES } from './engine/stateMachine.js?v=9';
+import { renderHomeScreen, renderLobbyScreen } from './ui/lobbyView.js?v=9';
+// [Step 3 — Core Gameplay UI & Webchat] Added gameplay, persistent chat, and modal views
+import { renderGameScreen } from './ui/gameView.js?v=9';
+import { createChatPanel } from './ui/chatPanel.js?v=9';
+import {
+  showRulesModal,
+  showMrWhiteGuessModal,
+  showNoticeModal,
+} from './ui/modalView.js?v=9';
+// [Step 4 — Built-in WebRTC Voice & Polish] Added persistent voice controller
+import { createVoiceController } from './ui/voiceControls.js?v=9';
 
 const NAME_STORAGE_KEY = 'wspy_display_name';
 
@@ -42,11 +60,29 @@ const statusEl = document.getElementById('connection-status');
 const toastContainer = document.getElementById('toast-container');
 const modalRoot = document.getElementById('modal-root');
 
+const urlParams = new URLSearchParams(window.location.search);
+let initialRoomCode = urlParams.get('room') || '';
+const urlServerParam = urlParams.get('server') ? normalizeWsUrl(urlParams.get('server')) : '';
+if (urlServerParam) {
+  saveWsUrl(urlServerParam);
+}
+let activeServerUrl = urlServerParam || loadSavedWsUrl();
+
+/* [Previous Step 2-8 code — replaced in Step 9 to select PeerJSAdapter or WebSocketAdapter]
 const adapter = new PeerJSAdapter();
 
 let currentView = null;
 let isBusy = false;
 let initialRoomCode = new URLSearchParams(window.location.search).get('room') || '';
+*/
+function createActiveAdapter(serverUrl) {
+  return serverUrl ? new WebSocketAdapter({ serverUrl }) : new PeerJSAdapter();
+}
+
+let adapter = createActiveAdapter(activeServerUrl);
+let adapterUnsubs = [];
+let currentView = null;
+let isBusy = false;
 // [Step 3 — Core Gameplay UI & Webchat] Persistent chat panel & one-time modal guard
 let lastPromptedMrWhiteRound = null;
 const chatPanel = createChatPanel({
@@ -159,11 +195,13 @@ function render() {
     renderHomeScreen(appRoot, {
       initialRoomCode,
       initialName: getSavedName(),
+      initialServerUrl: activeServerUrl,
       isBusy,
       onCreate: handleCreateRoom,
       onJoin: handleJoinRoom,
       onShowRules: () => showRulesModal(modalRoot),
       onNotify: (msg, isErr) => showToast(msg, Boolean(isErr)),
+      onServerChange: handleServerChange,
     });
     return;
   }
@@ -179,6 +217,7 @@ function render() {
     renderLobbyScreen(mainSlot, {
       publicState,
       privateState,
+      serverUrl: activeServerUrl,
       onDispatch: (action) => adapter.dispatch(action),
       onLeave: handleLeaveRoom,
       onNotify: (msg) => showToast(msg, false),
@@ -241,6 +280,14 @@ function render() {
   }
 }
 
+function updateUrlRoomState(roomCode) {
+  const params = new URLSearchParams();
+  if (roomCode) params.set('room', roomCode);
+  if (activeServerUrl) params.set('server', activeServerUrl);
+  const query = params.toString();
+  window.history.replaceState({}, '', query ? `?${query}` : window.location.pathname);
+}
+
 async function handleCreateRoom(playerName) {
   if (!playerName) {
     showToast('Please enter your display name.', true);
@@ -251,7 +298,7 @@ async function handleCreateRoom(playerName) {
   render();
   try {
     const { roomCode } = await adapter.createRoom(playerName);
-    window.history.replaceState({}, '', `?room=${encodeURIComponent(roomCode)}`);
+    updateUrlRoomState(roomCode);
     showToast(`Room ${roomCode} created!`);
   } catch (err) {
     showToast(err.message, true);
@@ -276,7 +323,7 @@ async function handleJoinRoom(roomCode, playerName) {
   render();
   try {
     await adapter.joinRoom(roomCode, playerName);
-    window.history.replaceState({}, '', `?room=${encodeURIComponent(roomCode)}`);
+    updateUrlRoomState(roomCode);
     showToast(`Joined room ${roomCode}!`);
   } catch (err) {
     showToast(err.message, true);
@@ -293,11 +340,57 @@ function handleLeaveRoom() {
   adapter.disconnect();
   currentView = null;
   initialRoomCode = '';
-  window.history.replaceState({}, '', window.location.pathname);
+  updateUrlRoomState('');
   setStatusBadge('Not in a room');
   render();
 }
 
+// [Step 9 — Phase 2 Node.js + WebSocket Server] Dynamic adapter binding for P2P <-> Server switching
+function bindAdapterEvents(targetAdapter) {
+  for (const unsub of adapterUnsubs) unsub?.();
+  adapterUnsubs = [
+    targetAdapter.on('state', (view) => {
+      currentView = view;
+      render();
+    }),
+    targetAdapter.on('chat', (message) => {
+      chatPanel.addMessage(message);
+    }),
+    targetAdapter.on('error', ({ message }) => {
+      showToast(message, true);
+    }),
+    targetAdapter.on('status', (info) => {
+      if (info.status === 'connected') {
+        setStatusBadge(`Room ${info.roomCode} (${info.isHost ? 'Host' : 'Player'})`, 'is-connected');
+      } else if (info.status === 'connecting' || info.status === 'reconnecting') {
+        setStatusBadge(info.message || 'Connecting...');
+      } else if (info.hostDisconnected) {
+        setStatusBadge('Room ended', 'is-error');
+        showNoticeModal(modalRoot, {
+          title: 'Room Ended',
+          message: info.message || 'Host disconnected — room ended.',
+          onConfirm: handleLeaveRoom,
+        });
+      } else if (info.status === 'disconnected') {
+        setStatusBadge(info.message || 'Disconnected (Tap to retry)', 'is-error');
+      }
+    }),
+  ];
+}
+
+function handleServerChange(nextServerUrl) {
+  activeServerUrl = nextServerUrl || '';
+  adapter.disconnect();
+  adapter = createActiveAdapter(activeServerUrl);
+  bindAdapterEvents(adapter);
+  voiceController.setAdapter(adapter);
+  updateUrlRoomState(initialRoomCode);
+  render();
+}
+
+bindAdapterEvents(adapter);
+
+/* [Previous Step 2-7 code — moved into bindAdapterEvents() in Step 9 for dynamic adapter switching]
 // Subscribe to NetworkAdapter events
 adapter.on('state', (view) => {
   currentView = view;
@@ -321,11 +414,6 @@ adapter.on('status', (info) => {
     setStatusBadge(info.message || 'Connecting...');
   } else if (info.hostDisconnected) {
     setStatusBadge('Room ended', 'is-error');
-    /* [Previous Step 2 code — upgraded to modal notice in Step 3]
-    showToast(info.message || 'Host disconnected — room ended.', true);
-    currentView = null;
-    render();
-    */
     showNoticeModal(modalRoot, {
       title: 'Room Ended',
       message: info.message || 'Host disconnected — room ended.',
@@ -335,6 +423,7 @@ adapter.on('status', (info) => {
     setStatusBadge(info.message || 'Disconnected (Tap to retry)', 'is-error');
   }
 });
+*/
 
 // [Step 7] Allow tapping the red/amber status pill on mobile to manually trigger reconnect
 statusEl.addEventListener('click', () => {
