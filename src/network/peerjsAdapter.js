@@ -72,7 +72,23 @@ export class PeerJSAdapter extends NetworkAdapter {
   constructor(options = {}) {
     super();
     this.PeerClass = options.PeerClass || globalThis.Peer;
+    /* [Previous Step 2 code — expanded in Step 6 with STUN servers & reconnect tracking]
     this.peerOptions = options.peerOptions || { debug: 1 };
+    */
+    // [Step 6 — Mobile Signaling Resilience] Default STUN servers + clean reconnect state
+    this.peerOptions = options.peerOptions || {
+      debug: 1,
+      config: {
+        iceServers: [
+          { urls: 'stun:stun.l.google.com:19302' },
+          { urls: 'stun:stun1.l.google.com:19302' },
+        ],
+      },
+    };
+    this._manualDisconnect = false;
+    this._reconnectTimer = null;
+    this._reconnectAttempts = 0;
+    this._boundResumeHandler = null;
 
     const identity = getOrCreateSessionIdentity();
     this.sessionToken = identity.sessionToken;
@@ -136,6 +152,8 @@ export class PeerJSAdapter extends NetworkAdapter {
     await new Promise((resolve, reject) => {
       const peer = new this.PeerClass(hostPeerId, this.peerOptions);
       this.peer = peer;
+      this._manualDisconnect = false;
+      this._reconnectAttempts = 0;
       let settled = false;
 
       const timer = setTimeout(() => {
@@ -145,6 +163,7 @@ export class PeerJSAdapter extends NetworkAdapter {
         }
       }, 15000);
 
+      /* [Previous Step 2 code — updated in Step 6 so subsequent open events restore status after reconnect]
       peer.on('open', () => {
         if (settled) return;
         settled = true;
@@ -169,6 +188,49 @@ export class PeerJSAdapter extends NetworkAdapter {
         this._emitHostView();
         resolve({ roomCode, playerId: this.playerId });
       });
+      */
+
+      // [Step 6 — Mobile Signaling Resilience] Handle both initial open and post-reconnect open
+      peer.on('open', () => {
+        this._reconnectAttempts = 0;
+        if (this._reconnectTimer) {
+          clearTimeout(this._reconnectTimer);
+          this._reconnectTimer = null;
+        }
+
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+
+          this.hostState = createInitialState({
+            roomCode,
+            hostPlayer: {
+              id: this.playerId,
+              name: cleanName,
+              sessionToken: this.sessionToken,
+            },
+          });
+          this.peerIdByPlayerId.set(this.playerId, hostPeerId);
+
+          this._attachResumeReconnect();
+          this.emit('status', {
+            status: 'connected',
+            message: `Hosting room ${roomCode}`,
+            roomCode,
+            isHost: true,
+          });
+          this._emitHostView();
+          resolve({ roomCode, playerId: this.playerId });
+          return;
+        }
+
+        this.emit('status', {
+          status: 'connected',
+          message: `Hosting room ${roomCode}`,
+          roomCode,
+          isHost: true,
+        });
+      });
 
       peer.on('connection', (conn) => this._handleIncomingClient(conn));
 
@@ -189,6 +251,7 @@ export class PeerJSAdapter extends NetworkAdapter {
         }
       });
 
+      /* [Previous Step 2 code — replaced in Step 6 with automatic signaling reconnect]
       peer.on('disconnected', () => {
         this.emit('status', {
           status: 'disconnected',
@@ -196,6 +259,12 @@ export class PeerJSAdapter extends NetworkAdapter {
           roomCode: this.roomCode,
           isHost: true,
         });
+      });
+      */
+
+      // [Step 6 — Mobile Signaling Resilience] Auto-reconnect if mobile browser suspends signaling WebSocket
+      peer.on('disconnected', () => {
+        this._scheduleSignalingReconnect(true);
       });
     });
 
@@ -236,6 +305,8 @@ export class PeerJSAdapter extends NetworkAdapter {
     await new Promise((resolve, reject) => {
       const peer = new this.PeerClass(undefined, this.peerOptions);
       this.peer = peer;
+      this._manualDisconnect = false;
+      this._reconnectAttempts = 0;
       let settled = false;
 
       const timer = setTimeout(() => {
@@ -251,8 +322,11 @@ export class PeerJSAdapter extends NetworkAdapter {
       }, 15000);
 
       peer.on('open', () => {
+        this._reconnectAttempts = 0;
+        if (this.hostConn) return; // already connected on initial open
         // [Step 4 — WebRTC Voice] Listen for incoming PeerJS audio calls on clients too
         peer.on('call', (call) => this.emit('incoming-call', { call }));
+        this._attachResumeReconnect();
 
         const conn = peer.connect(targetPeerId, { reliable: true });
         this.hostConn = conn;
@@ -363,6 +437,11 @@ export class PeerJSAdapter extends NetworkAdapter {
         } else {
           this.emit('error', { message: msg });
         }
+      });
+
+      // [Step 6 — Mobile Signaling Resilience] Keep client signaling alive too
+      peer.on('disconnected', () => {
+        this._scheduleSignalingReconnect(false);
       });
     });
 
@@ -637,7 +716,92 @@ export class PeerJSAdapter extends NetworkAdapter {
     return this.roomCode ? [roomCodeToPeerId(this.roomCode)] : [];
   }
 
+  /**
+   * [Step 6 — Mobile Signaling Resilience]
+   * Automatically reconnects the PeerJS signaling WebSocket when mobile browsers
+   * suspend background tabs or drop idle sockets, preserving the same room code.
+   * @private
+   */
+  _scheduleSignalingReconnect(isHost) {
+    if (this._manualDisconnect || !this.peer || this.peer.destroyed) return;
+
+    if (this._reconnectAttempts >= 6) {
+      this.emit('status', {
+        status: 'disconnected',
+        message: 'Lost connection to PeerJS signaling server.',
+        roomCode: this.roomCode,
+        isHost,
+      });
+      return;
+    }
+
+    this.emit('status', {
+      status: 'reconnecting',
+      message: 'Reconnecting signaling...',
+      roomCode: this.roomCode,
+      isHost,
+    });
+
+    if (this._reconnectTimer) clearTimeout(this._reconnectTimer);
+    const delayMs = Math.min(10000, 1000 * 2 ** this._reconnectAttempts);
+    this._reconnectAttempts += 1;
+
+    this._reconnectTimer = setTimeout(() => {
+      if (this._manualDisconnect || !this.peer || this.peer.destroyed) return;
+      if (this.peer.disconnected && typeof this.peer.reconnect === 'function') {
+        try {
+          this.peer.reconnect();
+        } catch {
+          this._scheduleSignalingReconnect(isHost);
+        }
+      }
+    }, delayMs);
+  }
+
+  /** @private */
+  _attachResumeReconnect() {
+    this._detachResumeReconnect();
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+
+    this._boundResumeHandler = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (
+        !this._manualDisconnect &&
+        this.peer &&
+        !this.peer.destroyed &&
+        this.peer.disconnected &&
+        typeof this.peer.reconnect === 'function'
+      ) {
+        this._reconnectAttempts = 0;
+        try {
+          this.peer.reconnect();
+        } catch {
+          this._scheduleSignalingReconnect(this.isHost);
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', this._boundResumeHandler);
+    window.addEventListener('online', this._boundResumeHandler);
+  }
+
+  /** @private */
+  _detachResumeReconnect() {
+    if (!this._boundResumeHandler || typeof document === 'undefined') return;
+    document.removeEventListener('visibilitychange', this._boundResumeHandler);
+    window.removeEventListener('online', this._boundResumeHandler);
+    this._boundResumeHandler = null;
+  }
+
   disconnect() {
+    // [Step 6] Mark manual disconnect so auto-reconnect stops cleanly
+    this._manualDisconnect = true;
+    if (this._reconnectTimer) {
+      clearTimeout(this._reconnectTimer);
+      this._reconnectTimer = null;
+    }
+    this._detachResumeReconnect();
+
     for (const conn of this.connectionsByPlayerId.values()) {
       try {
         conn.close();

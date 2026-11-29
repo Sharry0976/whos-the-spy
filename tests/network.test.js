@@ -57,11 +57,19 @@ function createMockPeerClass() {
     constructor(id) {
       this.id = id || `mock-client-${seq++}`;
       this._handlers = new Map();
+      this.disconnected = false;
+      this.destroyed = false;
+      this.reconnectCalls = 0;
       if (registry.has(this.id)) {
         setTimeout(() => this._emit('error', { type: 'unavailable-id', message: 'ID taken' }), 0);
         return;
       }
       registry.set(this.id, this);
+      setTimeout(() => this._emit('open', this.id), 0);
+    }
+    reconnect() {
+      this.reconnectCalls += 1;
+      this.disconnected = false;
       setTimeout(() => this._emit('open', this.id), 0);
     }
     on(evt, fn) {
@@ -95,6 +103,7 @@ function createMockPeerClass() {
       return clientConn;
     }
     destroy() {
+      this.destroyed = true;
       registry.delete(this.id);
     }
   };
@@ -181,6 +190,25 @@ export async function runAllNetworkTests() {
     host.disconnect();
     await wait(30);
     assert(c1HostDropped, 'Client detects host disconnect');
+  });
+
+  // [Step 6 — Mobile Signaling Resilience] Verify PeerJS host auto-reconnects after idle/background drop
+  await runTest('PeerJSAdapter: Host auto-reconnects when signaling drops', async () => {
+    const MockPeer = createMockPeerClass();
+    const host = new PeerJSAdapter({ PeerClass: MockPeer });
+    const statuses = [];
+    host.on('status', (s) => statuses.push(s.status));
+
+    await host.createRoom('Alex');
+    const peer = host.getPeerInstance();
+    peer.disconnected = true;
+    peer._emit('disconnected');
+
+    await wait(1150);
+    assert(peer.reconnectCalls === 1, 'Host should automatically call peer.reconnect()');
+    assert(statuses.includes('reconnecting'), 'Should emit reconnecting status');
+    assertEqual(statuses[statuses.length - 1], 'connected', 'Should return to connected status');
+    host.disconnect();
   });
 
   return results;

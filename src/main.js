@@ -302,7 +302,8 @@ adapter.on('error', ({ message }) => {
 adapter.on('status', (info) => {
   if (info.status === 'connected') {
     setStatusBadge(`Room ${info.roomCode} (${info.isHost ? 'Host' : 'Player'})`, 'is-connected');
-  } else if (info.status === 'connecting') {
+  } else if (info.status === 'connecting' || info.status === 'reconnecting') {
+    // [Step 6 — Mobile Signaling Resilience] Show reconnecting state while auto-retrying
     setStatusBadge(info.message || 'Connecting...');
   } else if (info.hostDisconnected) {
     setStatusBadge('Room ended', 'is-error');
