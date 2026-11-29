@@ -32,26 +32,26 @@ import {
 } from './ui/modalView.js?v=8';
 import { createVoiceController } from './ui/voiceControls.js?v=8';
 */
-import { PeerJSAdapter } from './network/peerjsAdapter.js?v=9';
+import { PeerJSAdapter } from './network/peerjsAdapter.js';
 // [Step 9 — Phase 2 Node.js + WebSocket Server] Active WebSocketAdapter for dedicated server mode
 import {
   WebSocketAdapter,
   loadSavedWsUrl,
   normalizeWsUrl,
   saveWsUrl,
-} from './network/wsAdapter.js?v=9';
-import { PHASES } from './engine/stateMachine.js?v=9';
-import { renderHomeScreen, renderLobbyScreen } from './ui/lobbyView.js?v=9';
+} from './network/wsAdapter.js';
+import { PHASES } from './engine/stateMachine.js';
+import { renderHomeScreen, renderLobbyScreen } from './ui/lobbyView.js';
 // [Step 3 — Core Gameplay UI & Webchat] Added gameplay, persistent chat, and modal views
-import { renderGameScreen } from './ui/gameView.js?v=9';
-import { createChatPanel } from './ui/chatPanel.js?v=9';
+import { renderGameScreen } from './ui/gameView.js';
+import { createChatPanel } from './ui/chatPanel.js';
 import {
   showRulesModal,
   showMrWhiteGuessModal,
   showNoticeModal,
-} from './ui/modalView.js?v=9';
+} from './ui/modalView.js';
 // [Step 4 — Built-in WebRTC Voice & Polish] Added persistent voice controller
-import { createVoiceController } from './ui/voiceControls.js?v=9';
+import { createVoiceController } from './ui/voiceControls.js';
 
 const NAME_STORAGE_KEY = 'wspy_display_name';
 

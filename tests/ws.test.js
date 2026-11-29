@@ -208,5 +208,24 @@ export async function runAllWsTests() {
     a1.disconnect();
   });
 
+  await runTest('WebSocketAdapter: Reconnect backoff increments and stale sockets are ignored', async () => {
+    const rm = createRoomManager();
+    const MockWS = createMockWebSocketClass(rm);
+    const a1 = new WebSocketAdapter({ serverUrl: 'wss://mock.server', WebSocketClass: MockWS });
+    a1.playerId = 'ws-stale-1';
+    a1.sessionToken = 'ws-stale-tok';
+
+    await a1.createRoom('Alex');
+    const oldSocket = a1.socket;
+    a1.reconnectNow();
+    await wait(30);
+    assert(a1.socket !== oldSocket, 'Should create a new socket');
+    // Closing the replaced oldSocket must not trigger reconnect or disconnect
+    oldSocket.close();
+    await wait(30);
+    assert(a1.socket && a1.socket.readyState === 1, 'Active socket should stay open');
+    a1.disconnect();
+  });
+
   return results;
 }

@@ -137,11 +137,13 @@ export class WebSocketAdapter extends NetworkAdapter {
     }
   }
 
-  async _connectAndSend(handshakePacket, statusText) {
+  async _connectAndSend(handshakePacket, statusText, { resetAttempts = true } = {}) {
     this._requireSocketSupport();
     this.disconnect({ sendLeave: false });
     this._manualDisconnect = false;
-    this._reconnectAttempts = 0;
+    if (resetAttempts) {
+      this._reconnectAttempts = 0;
+    }
 
     this.emit('status', {
       status: 'connecting',
@@ -156,7 +158,7 @@ export class WebSocketAdapter extends NetworkAdapter {
       this.socket = ws;
 
       const timer = setTimeout(() => {
-        if (!settled) {
+        if (!settled && this.socket === ws) {
           settled = true;
           this.disconnect({ sendLeave: false });
           reject(new Error(`Timed out connecting to server (${this.serverUrl}).`));
@@ -164,11 +166,13 @@ export class WebSocketAdapter extends NetworkAdapter {
       }, 15000);
 
       ws.addEventListener('open', () => {
+        if (this.socket !== ws) return;
         this._reconnectAttempts = 0;
         ws.send(JSON.stringify(handshakePacket));
       });
 
       ws.addEventListener('message', (event) => {
+        if (this.socket !== ws) return;
         let packet;
         try {
           packet = JSON.parse(event.data);
@@ -236,6 +240,7 @@ export class WebSocketAdapter extends NetworkAdapter {
       });
 
       ws.addEventListener('error', () => {
+        if (this.socket !== ws) return;
         if (!settled) {
           settled = true;
           clearTimeout(timer);
@@ -244,6 +249,7 @@ export class WebSocketAdapter extends NetworkAdapter {
       });
 
       ws.addEventListener('close', () => {
+        if (this.socket !== ws) return;
         if (!settled) {
           settled = true;
           clearTimeout(timer);
@@ -290,7 +296,8 @@ export class WebSocketAdapter extends NetworkAdapter {
           playerId: this.playerId,
           sessionToken: this.sessionToken,
         },
-        'Reconnecting...'
+        'Reconnecting...',
+        { resetAttempts: false }
       ).catch(() => {
         this._scheduleReconnect();
       });

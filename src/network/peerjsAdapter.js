@@ -210,6 +210,7 @@ export class PeerJSAdapter extends NetworkAdapter {
       const timer = setTimeout(() => {
         if (!settled) {
           settled = true;
+          this.disconnect();
           reject(new Error('Timed out connecting to PeerJS signaling server.'));
         }
       }, 15000);
@@ -417,6 +418,7 @@ export class PeerJSAdapter extends NetworkAdapter {
         }
 
         conn.on('open', () => {
+          if (this.hostConn !== conn) return;
           conn.send({
             type: 'HELLO',
             playerId: this.playerId,
@@ -426,6 +428,7 @@ export class PeerJSAdapter extends NetworkAdapter {
         });
 
         conn.on('data', (packet) => {
+          if (this.hostConn !== conn) return;
           if (!packet || typeof packet.type !== 'string') return;
 
           if (packet.type === 'WELCOME') {
@@ -483,6 +486,7 @@ export class PeerJSAdapter extends NetworkAdapter {
         });
 
         conn.on('close', () => {
+          if (this.hostConn !== conn) return;
           if (!settled) {
             // If host closed/was temporarily unavailable while backgrounded, retry handled by peer-unavailable/timer
             return;
@@ -498,6 +502,7 @@ export class PeerJSAdapter extends NetworkAdapter {
         });
 
         conn.on('error', (err) => {
+          if (this.hostConn !== conn) return;
           const msg = err?.message || 'DataChannel connection error.';
           if (!settled) {
             settled = true;
@@ -642,9 +647,11 @@ export class PeerJSAdapter extends NetworkAdapter {
       if (!playerId) return;
 
       this.playerIdByPeerId.delete(conn.peer);
-      if (this.connectionsByPlayerId.get(playerId) === conn) {
-        this.connectionsByPlayerId.delete(playerId);
+      // Ignore stale connection close if player already reconnected on a newer socket
+      if (this.connectionsByPlayerId.get(playerId) !== conn) {
+        return;
       }
+      this.connectionsByPlayerId.delete(playerId);
       // [Step 4 — WebRTC Voice] Remove disconnected peer from voice roster
       if (this.voiceJoinedPlayerIds.delete(playerId)) {
         this._broadcastVoiceRoster();

@@ -364,6 +364,25 @@ export function applyAction(state, actorId, action, options = {}) {
           winReason: winEval.winReason,
         });
       }
+      if (
+        winEval.triggerMrWhiteShowdown &&
+        state.phase !== PHASES.MR_WHITE_GUESS &&
+        state.phase !== PHASES.ELIMINATION_RESULT
+      ) {
+        const aliveMrWhite = getAlivePlayers(nextState).find(
+          (p) => nextState.secretAssignments.rolesByPlayerId[p.id] === ROLES.MR_WHITE
+        );
+        if (aliveMrWhite) {
+          return ok({
+            ...nextState,
+            phase: PHASES.MR_WHITE_GUESS,
+            mrWhiteGuessPlayerId: aliveMrWhite.id,
+            mrWhiteShowdown: true,
+            votesByVoterId: {},
+            tieCandidates: [],
+          });
+        }
+      }
 
       if (state.phase === PHASES.CLUES) {
         const removedIdx = state.turnOrder.indexOf(targetId);

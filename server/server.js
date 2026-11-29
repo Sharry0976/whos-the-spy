@@ -84,7 +84,7 @@ async function serveStaticFile(reqPath, res) {
   const relPath = cleanUrlPath === '/' ? 'index.html' : cleanUrlPath.replace(/^\/+/, '');
   const resolved = path.resolve(ROOT_DIR, relPath);
 
-  if (!resolved.startsWith(ROOT_DIR)) {
+  if (resolved !== ROOT_DIR && !resolved.startsWith(ROOT_DIR + path.sep)) {
     res.writeHead(403);
     res.end('Forbidden');
     return;
