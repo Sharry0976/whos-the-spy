@@ -1,4 +1,4 @@
-# Who's the Spy — Multiplayer Web Game
+# Spy Guy — Multiplayer Web Game
 
 A social deduction party game for **3–12 players** built with **Vanilla ES Modules**, **PeerJS WebRTC** (data + optional microphone voice), and a **transport-agnostic pure Game Engine**.
 

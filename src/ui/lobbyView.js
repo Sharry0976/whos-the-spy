@@ -67,7 +67,7 @@ export function renderHomeScreen(
         <span class="badge badge-accent">Social Deduction • 3–12 Players</span>
         <button type="button" class="btn btn-ghost btn-sm" id="btn-rules">How to Play</button>
       </div>
-      <h1>Who's the Spy</h1>
+      <h1>Spy Guy</h1>
       <p class="muted">
         Describe your secret word without giving it away. Spot the Spy (and Mr. White)
         before they blend in or guess the word!
@@ -447,7 +447,7 @@ export function renderLobbyScreen(
   container.querySelector('#btn-share-invite')?.addEventListener('click', async () => {
     try {
       await navigator.share({
-        title: "Join my Who's the Spy room!",
+        title: 'Join my Spy Guy room!',
         text: `Room code: ${roomCode}`,
         url: inviteUrl,
       });

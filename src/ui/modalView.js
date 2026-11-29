@@ -25,7 +25,7 @@ export function showRulesModal(modalRoot) {
   modalRoot.innerHTML = `
     <div class="modal-card" role="dialog" aria-modal="true" aria-label="How to Play">
       <div class="card-head">
-        <h2>How to Play Who's the Spy</h2>
+        <h2>How to Play Spy Guy</h2>
         <button type="button" class="btn btn-ghost btn-xs" id="btn-close-rules">Close</button>
       </div>
       <ul class="rules-list">
