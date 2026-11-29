@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Who's the Spy — Step 3 UI Tests</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0f172a; color: #e2e8f0; padding: 24px; }
+    .summary { padding: 12px 16px; border-radius: 8px; font-weight: 600; margin-bottom: 12px; }
+    .pass { background: #14532d; color: #bbf7d0; }
+    .fail { background: #7f1d1d; color: #fecaca; }
+    .sandbox { display: none; }
+  </style>
+</head>
+<body>
+  <h1>Step 3 — Gameplay UI &amp; Webchat Verification</h1>
+  <div id="summary" class="summary">Running...</div>
+  <ul id="results"></ul>
+
+  <div class="sandbox">
+    <div id="sandbox-game"></div>
+    <div id="sandbox-chat"></div>
+    <div id="sandbox-modal" hidden></div>
+  </div>
+
+  <script type="module">
+    import { runAllUiTests } from './ui.test.js';
+    const results = runAllUiTests();
+    const passed = results.filter((r) => r.passed).length;
+    const failed = results.length - passed;
+    const summaryEl = document.getElementById('summary');
+    summaryEl.textContent = `${passed} / ${results.length} UI tests passed (${failed} failed)`;
+    summaryEl.className = `summary ${failed === 0 ? 'pass' : 'fail'}`;
+    const listEl = document.getElementById('results');
+    for (const r of results) {
+      const li = document.createElement('li');
+      li.textContent = `${r.passed ? 'PASS' : 'FAIL'} — ${r.name}${r.error ? ': ' + r.error : ''}`;
+      listEl.appendChild(li);
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,676 @@
+/**
+ * [Step 2 — Network Adapter & PeerJS Lobby]
+ * Phase 1 NetworkAdapter powered by PeerJS WebRTC DataChannels.
+ *
+ * Architecture:
+ * - Star topology: all clients connect to the Host (`wspy-<CODE>`).
+ * - Host holds authoritative GameState, runs `applyAction`, and pushes
+ *   personalized `getViewForPlayer(state, playerId)` snapshots (`STATE_SYNC`).
+ * - Clients send intents (`ACTION`) and chat (`CHAT`); they never see raw secrets.
+ */
+
+import { NetworkAdapter } from './adapter.js';
+import { createInitialState, applyAction } from '../engine/gameEngine.js';
+import { getViewForPlayer } from '../engine/projections.js';
+
+const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const SESSION_TOKEN_KEY = 'wspy_session_token';
+const PLAYER_ID_KEY = 'wspy_player_id';
+
+function randomToken(prefix = 'id') {
+  const bytes = new Uint8Array(8);
+  if (globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${prefix}-${hex}`;
+}
+
+function getOrCreateSessionIdentity() {
+  try {
+    let sessionToken = sessionStorage.getItem(SESSION_TOKEN_KEY);
+    let playerId = sessionStorage.getItem(PLAYER_ID_KEY);
+    if (!sessionToken) {
+      sessionToken = randomToken('tok');
+      sessionStorage.setItem(SESSION_TOKEN_KEY, sessionToken);
+    }
+    if (!playerId) {
+      playerId = randomToken('p');
+      sessionStorage.setItem(PLAYER_ID_KEY, playerId);
+    }
+    return { sessionToken, playerId };
+  } catch {
+    return {
+      sessionToken: randomToken('tok'),
+      playerId: randomToken('p'),
+    };
+  }
+}
+
+export function generateRoomCode(length = 5) {
+  let code = '';
+  for (let i = 0; i < length; i++) {
+    code += ROOM_CODE_ALPHABET[Math.floor(Math.random() * ROOM_CODE_ALPHABET.length)];
+  }
+  return code;
+}
+
+export function roomCodeToPeerId(roomCode) {
+  return `wspy-${String(roomCode).trim().toUpperCase()}`;
+}
+
+export class PeerJSAdapter extends NetworkAdapter {
+  /**
+   * @param {object} [options={}]
+   * @param {Function} [options.PeerClass] - Defaults to globalThis.Peer (from PeerJS CDN)
+   * @param {object} [options.peerOptions] - Optional PeerJS configuration (host, port, iceServers)
+   */
+  constructor(options = {}) {
+    super();
+    this.PeerClass = options.PeerClass || globalThis.Peer;
+    this.peerOptions = options.peerOptions || { debug: 1 };
+
+    const identity = getOrCreateSessionIdentity();
+    this.sessionToken = identity.sessionToken;
+    this.playerId = identity.playerId;
+
+    this.peer = null;
+    this.isHost = false;
+    this.roomCode = null;
+
+    // Host-only state
+    this.hostState = null;
+    /** @type {Map<string, object>} playerId -> DataConnection */
+    this.connectionsByPlayerId = new Map();
+    /** @type {Map<string, string>} remotePeerId -> playerId */
+    this.playerIdByPeerId = new Map();
+    /** @type {Map<string, string>} playerId -> remotePeerId (also used by Step 4 Voice) */
+    this.peerIdByPlayerId = new Map();
+
+    // Client-only connection to host
+    this.hostConn = null;
+
+    // [Step 4 — WebRTC Voice] Active voice-enabled peers roster
+    this.voiceJoinedPlayerIds = new Set();
+    this.voiceRoster = [];
+  }
+
+  _requirePeerClass() {
+    if (!this.PeerClass) {
+      throw new Error(
+        'PeerJS library failed to load. Check your internet connection or PeerJS script tag.'
+      );
+    }
+  }
+
+  /**
+   * Creates and hosts a new room under deterministic Peer ID `wspy-<CODE>`.
+   * @param {string} playerName
+   * @returns {Promise<{ roomCode: string, playerId: string }>}
+   */
+  async createRoom(playerName) {
+    this._requirePeerClass();
+    this.disconnect();
+
+    const cleanName = String(playerName ?? '').trim();
+    if (!cleanName) {
+      throw new Error('Please enter your name before creating a room.');
+    }
+
+    this.isHost = true;
+    const roomCode = generateRoomCode(5);
+    this.roomCode = roomCode;
+    const hostPeerId = roomCodeToPeerId(roomCode);
+
+    this.emit('status', {
+      status: 'connecting',
+      message: `Creating room ${roomCode}...`,
+      roomCode,
+      isHost: true,
+    });
+
+    await new Promise((resolve, reject) => {
+      const peer = new this.PeerClass(hostPeerId, this.peerOptions);
+      this.peer = peer;
+      let settled = false;
+
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          reject(new Error('Timed out connecting to PeerJS signaling server.'));
+        }
+      }, 15000);
+
+      peer.on('open', () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+
+        this.hostState = createInitialState({
+          roomCode,
+          hostPlayer: {
+            id: this.playerId,
+            name: cleanName,
+            sessionToken: this.sessionToken,
+          },
+        });
+        this.peerIdByPlayerId.set(this.playerId, hostPeerId);
+
+        this.emit('status', {
+          status: 'connected',
+          message: `Hosting room ${roomCode}`,
+          roomCode,
+          isHost: true,
+        });
+        this._emitHostView();
+        resolve({ roomCode, playerId: this.playerId });
+      });
+
+      peer.on('connection', (conn) => this._handleIncomingClient(conn));
+
+      // [Step 4 — WebRTC Voice] Forward incoming WebRTC audio calls to voiceControls
+      peer.on('call', (call) => this.emit('incoming-call', { call }));
+
+      peer.on('error', (err) => {
+        const msg =
+          err?.type === 'unavailable-id'
+            ? 'Room code collision — please try creating again.'
+            : err?.message || 'PeerJS host error.';
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error(msg));
+        } else {
+          this.emit('error', { message: msg });
+        }
+      });
+
+      peer.on('disconnected', () => {
+        this.emit('status', {
+          status: 'disconnected',
+          message: 'Lost connection to PeerJS signaling server.',
+          roomCode: this.roomCode,
+          isHost: true,
+        });
+      });
+    });
+
+    return { roomCode, playerId: this.playerId };
+  }
+
+  /**
+   * Joins an existing room by 5-character code.
+   * @param {string} roomCode
+   * @param {string} playerName
+   * @returns {Promise<{ roomCode: string, playerId: string }>}
+   */
+  async joinRoom(roomCode, playerName) {
+    this._requirePeerClass();
+    this.disconnect();
+
+    const cleanCode = String(roomCode ?? '').trim().toUpperCase();
+    const cleanName = String(playerName ?? '').trim();
+
+    if (!cleanCode || cleanCode.length < 4) {
+      throw new Error('Please enter a valid room code.');
+    }
+    if (!cleanName) {
+      throw new Error('Please enter your name before joining.');
+    }
+
+    this.isHost = false;
+    this.roomCode = cleanCode;
+    const targetPeerId = roomCodeToPeerId(cleanCode);
+
+    this.emit('status', {
+      status: 'connecting',
+      message: `Joining room ${cleanCode}...`,
+      roomCode: cleanCode,
+      isHost: false,
+    });
+
+    await new Promise((resolve, reject) => {
+      const peer = new this.PeerClass(undefined, this.peerOptions);
+      this.peer = peer;
+      let settled = false;
+
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          this.disconnect();
+          reject(
+            new Error(
+              `Could not reach room ${cleanCode}. Check the code and ensure the Host is online.`
+            )
+          );
+        }
+      }, 15000);
+
+      peer.on('open', () => {
+        // [Step 4 — WebRTC Voice] Listen for incoming PeerJS audio calls on clients too
+        peer.on('call', (call) => this.emit('incoming-call', { call }));
+
+        const conn = peer.connect(targetPeerId, { reliable: true });
+        this.hostConn = conn;
+
+        conn.on('open', () => {
+          conn.send({
+            type: 'HELLO',
+            playerId: this.playerId,
+            playerName: cleanName,
+            sessionToken: this.sessionToken,
+          });
+        });
+
+        conn.on('data', (packet) => {
+          if (!packet || typeof packet.type !== 'string') return;
+
+          if (packet.type === 'WELCOME') {
+            this.playerId = packet.playerId;
+            try {
+              sessionStorage.setItem(PLAYER_ID_KEY, packet.playerId);
+            } catch {
+              // ignore storage errors
+            }
+            if (!settled) {
+              settled = true;
+              clearTimeout(timer);
+              this.emit('status', {
+                status: 'connected',
+                message: `Joined room ${cleanCode}`,
+                roomCode: cleanCode,
+                isHost: false,
+              });
+              resolve({ roomCode: cleanCode, playerId: this.playerId });
+            }
+            return;
+          }
+
+          if (packet.type === 'JOIN_REJECTED') {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timer);
+              this.disconnect();
+              reject(new Error(packet.error || 'Join rejected by host.'));
+            }
+            return;
+          }
+
+          if (packet.type === 'STATE_SYNC') {
+            this.emit('state', packet.view);
+            return;
+          }
+
+          if (packet.type === 'CHAT_MESSAGE') {
+            this.emit('chat', packet.message);
+            return;
+          }
+
+          if (packet.type === 'ACTION_ERROR') {
+            this.emit('error', { message: packet.error });
+            return;
+          }
+
+          // [Step 4 — WebRTC Voice] Receive updated list of voice-enabled peers
+          if (packet.type === 'VOICE_ROSTER') {
+            this.voiceRoster = Array.isArray(packet.peers) ? packet.peers : [];
+            this.emit('voice-roster', this.voiceRoster);
+          }
+        });
+
+        conn.on('close', () => {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            reject(new Error('Connection to host closed before joining.'));
+          } else {
+            this.emit('status', {
+              status: 'disconnected',
+              hostDisconnected: true,
+              message: 'Host disconnected — room ended.',
+              roomCode: cleanCode,
+              isHost: false,
+            });
+          }
+        });
+
+        conn.on('error', (err) => {
+          const msg = err?.message || 'DataChannel connection error.';
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            reject(new Error(msg));
+          } else {
+            this.emit('error', { message: msg });
+          }
+        });
+      });
+
+      peer.on('error', (err) => {
+        const msg =
+          err?.type === 'peer-unavailable'
+            ? `Room "${cleanCode}" was not found. Check the code with your host.`
+            : err?.message || 'PeerJS client error.';
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          this.disconnect();
+          reject(new Error(msg));
+        } else {
+          this.emit('error', { message: msg });
+        }
+      });
+    });
+
+    return { roomCode: cleanCode, playerId: this.playerId };
+  }
+
+  /**
+   * Host handler for incoming client DataChannels.
+   * @private
+   */
+  _handleIncomingClient(conn) {
+    conn.on('data', (packet) => {
+      if (!packet || typeof packet.type !== 'string') return;
+
+      if (packet.type === 'HELLO') {
+        const requestedId = String(packet.playerId ?? '').trim() || randomToken('p');
+        const sessionToken = packet.sessionToken ?? null;
+        const playerName = String(packet.playerName ?? '').trim();
+
+        const res = applyAction(this.hostState, requestedId, {
+          type: 'JOIN_PLAYER',
+          payload: {
+            player: {
+              id: requestedId,
+              name: playerName,
+              sessionToken,
+            },
+          },
+        });
+
+        if (!res.ok) {
+          conn.send({ type: 'JOIN_REJECTED', error: res.error });
+          setTimeout(() => conn.close(), 150);
+          return;
+        }
+
+        this.hostState = res.nextState;
+        // Resolve existing player id if matched via sessionToken reconnect
+        const joinedPlayer = this.hostState.players.find(
+          (p) =>
+            p.id === requestedId ||
+            (sessionToken && p.sessionToken && p.sessionToken === sessionToken)
+        );
+        const resolvedId = joinedPlayer.id;
+
+        this.connectionsByPlayerId.set(resolvedId, conn);
+        this.playerIdByPeerId.set(conn.peer, resolvedId);
+        this.peerIdByPlayerId.set(resolvedId, conn.peer);
+
+        conn.send({
+          type: 'WELCOME',
+          playerId: resolvedId,
+          roomCode: this.roomCode,
+        });
+
+        this._broadcastState();
+        // [Step 4 — WebRTC Voice] Send current voice roster to newly joined peer
+        conn.send({ type: 'VOICE_ROSTER', peers: this._buildVoiceRoster() });
+        return;
+      }
+
+      const actorId = this.playerIdByPeerId.get(conn.peer);
+      if (!actorId) return;
+
+      if (packet.type === 'ACTION') {
+        const res = applyAction(this.hostState, actorId, packet.action);
+        if (!res.ok) {
+          conn.send({ type: 'ACTION_ERROR', error: res.error });
+          return;
+        }
+        this.hostState = res.nextState;
+        this._broadcastState();
+        return;
+      }
+
+      if (packet.type === 'CHAT') {
+        this._relayChat(actorId, packet.text);
+        return;
+      }
+
+      // [Step 4 — WebRTC Voice] Update voice roster when a client joins/leaves voice
+      if (packet.type === 'VOICE_STATUS') {
+        this._updateHostVoiceRoster(actorId, Boolean(packet.joined));
+      }
+    });
+
+    conn.on('close', () => {
+      const playerId = this.playerIdByPeerId.get(conn.peer);
+      if (!playerId) return;
+
+      this.playerIdByPeerId.delete(conn.peer);
+      if (this.connectionsByPlayerId.get(playerId) === conn) {
+        this.connectionsByPlayerId.delete(playerId);
+      }
+      // [Step 4 — WebRTC Voice] Remove disconnected peer from voice roster
+      if (this.voiceJoinedPlayerIds.delete(playerId)) {
+        this._broadcastVoiceRoster();
+      }
+
+      if (this.hostState) {
+        const res = applyAction(this.hostState, this.playerId, {
+          type: 'SET_PLAYER_CONNECTED',
+          payload: { playerId, connected: false },
+        });
+        if (res.ok) {
+          this.hostState = res.nextState;
+          this._broadcastState();
+        }
+      }
+    });
+  }
+
+  _emitHostView() {
+    if (!this.hostState) return;
+    this.emit('state', getViewForPlayer(this.hostState, this.playerId));
+  }
+
+  _broadcastState() {
+    if (!this.hostState) return;
+    this._emitHostView();
+
+    for (const [playerId, conn] of this.connectionsByPlayerId.entries()) {
+      if (conn.open) {
+        conn.send({
+          type: 'STATE_SYNC',
+          view: getViewForPlayer(this.hostState, playerId),
+        });
+      }
+    }
+  }
+
+  _relayChat(senderId, rawText) {
+    if (!this.hostState) return;
+    const text = String(rawText ?? '').trim().slice(0, 300);
+    if (!text) return;
+
+    const sender = this.hostState.players.find((p) => p.id === senderId);
+    if (!sender) return;
+
+    const message = {
+      id: randomToken('msg'),
+      senderId,
+      senderName: sender.name,
+      text,
+      timestamp: Date.now(),
+    };
+
+    this.emit('chat', message);
+    for (const conn of this.connectionsByPlayerId.values()) {
+      if (conn.open) {
+        conn.send({ type: 'CHAT_MESSAGE', message });
+      }
+    }
+  }
+
+  /**
+   * Sends a game intent to the Host (or applies locally if we are the Host).
+   * @param {{ type: string, payload?: object }} action
+   */
+  dispatch(action) {
+    if (this.isHost) {
+      if (!this.hostState) return;
+      const res = applyAction(this.hostState, this.playerId, action);
+      if (!res.ok) {
+        this.emit('error', { message: res.error });
+        return;
+      }
+      this.hostState = res.nextState;
+      this._broadcastState();
+      return;
+    }
+
+    if (!this.hostConn || !this.hostConn.open) {
+      this.emit('error', { message: 'Not connected to room host.' });
+      return;
+    }
+    this.hostConn.send({ type: 'ACTION', action });
+  }
+
+  /**
+   * Sends a discussion chat message across the room.
+   * @param {string} text
+   */
+  sendChat(text) {
+    if (this.isHost) {
+      this._relayChat(this.playerId, text);
+      return;
+    }
+    if (!this.hostConn || !this.hostConn.open) {
+      this.emit('error', { message: 'Not connected to room host.' });
+      return;
+    }
+    this.hostConn.send({ type: 'CHAT', text });
+  }
+
+  /** Exposes underlying PeerJS instance for Step 4 WebRTC voice calls. */
+  getPeerInstance() {
+    return this.peer;
+  }
+
+  /* [Previous Step 2 code — expanded in Step 4 with full voice roster signaling]
+  getRemotePeerIds() {
+    if (this.isHost) {
+      return Array.from(this.peerIdByPlayerId.entries())
+        .filter(([pid]) => pid !== this.playerId)
+        .map(([, peerId]) => peerId);
+    }
+    return this.roomCode ? [roomCodeToPeerId(this.roomCode)] : [];
+  }
+  */
+
+  // [Step 4 — WebRTC Voice] Host builds & broadcasts voice-enabled peer roster
+  _buildVoiceRoster() {
+    if (!this.hostState) return [];
+    const roster = [];
+    for (const playerId of this.voiceJoinedPlayerIds) {
+      const peerId = this.peerIdByPlayerId.get(playerId);
+      const player = this.hostState.players.find((p) => p.id === playerId);
+      if (peerId && player) {
+        roster.push({ playerId, peerId, name: player.name });
+      }
+    }
+    return roster;
+  }
+
+  _broadcastVoiceRoster() {
+    const peers = this._buildVoiceRoster();
+    this.voiceRoster = peers;
+    this.emit('voice-roster', peers);
+    for (const conn of this.connectionsByPlayerId.values()) {
+      if (conn.open) {
+        conn.send({ type: 'VOICE_ROSTER', peers });
+      }
+    }
+  }
+
+  _updateHostVoiceRoster(playerId, joined) {
+    if (joined) {
+      this.voiceJoinedPlayerIds.add(playerId);
+    } else {
+      this.voiceJoinedPlayerIds.delete(playerId);
+    }
+    this._broadcastVoiceRoster();
+  }
+
+  /**
+   * [Step 4 — WebRTC Voice] Announces whether this player joined or left voice chat.
+   * @param {boolean} joined
+   */
+  setVoiceJoined(joined) {
+    if (this.isHost) {
+      this._updateHostVoiceRoster(this.playerId, Boolean(joined));
+      return;
+    }
+    if (this.hostConn && this.hostConn.open) {
+      this.hostConn.send({ type: 'VOICE_STATUS', joined: Boolean(joined) });
+    }
+  }
+
+  /** [Step 4 — WebRTC Voice] Returns currently voice-enabled peers [{ playerId, peerId, name }]. */
+  getVoicePeers() {
+    return [...this.voiceRoster];
+  }
+
+  /** Returns known peer IDs for other players. */
+  getRemotePeerIds() {
+    if (this.isHost) {
+      return Array.from(this.peerIdByPlayerId.entries())
+        .filter(([pid]) => pid !== this.playerId)
+        .map(([, peerId]) => peerId);
+    }
+    return this.roomCode ? [roomCodeToPeerId(this.roomCode)] : [];
+  }
+
+  disconnect() {
+    for (const conn of this.connectionsByPlayerId.values()) {
+      try {
+        conn.close();
+      } catch {
+        // ignore
+      }
+    }
+    this.connectionsByPlayerId.clear();
+    this.playerIdByPeerId.clear();
+    this.peerIdByPlayerId.clear();
+    this.voiceJoinedPlayerIds.clear();
+    this.voiceRoster = [];
+
+    if (this.hostConn) {
+      try {
+        this.hostConn.close();
+      } catch {
+        // ignore
+      }
+      this.hostConn = null;
+    }
+
+    if (this.peer) {
+      try {
+        this.peer.destroy();
+      } catch {
+        // ignore
+      }
+      this.peer = null;
+    }
+
+    this.hostState = null;
+    this.isHost = false;
+    this.roomCode = null;
+  }
+}
