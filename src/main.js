@@ -19,21 +19,21 @@ import {
 } from './ui/modalView.js';
 import { createVoiceController } from './ui/voiceControls.js';
 */
-import { PeerJSAdapter } from './network/peerjsAdapter.js?v=7';
+import { PeerJSAdapter } from './network/peerjsAdapter.js?v=8';
 // [Step 2] Phase 2 server migration only swaps PeerJSAdapter above for WebSocketAdapter:
 // import { WebSocketAdapter } from './network/wsAdapter.js';
-import { PHASES } from './engine/stateMachine.js?v=7';
-import { renderHomeScreen, renderLobbyScreen } from './ui/lobbyView.js?v=7';
+import { PHASES } from './engine/stateMachine.js?v=8';
+import { renderHomeScreen, renderLobbyScreen } from './ui/lobbyView.js?v=8';
 // [Step 3 — Core Gameplay UI & Webchat] Added gameplay, persistent chat, and modal views
-import { renderGameScreen } from './ui/gameView.js?v=7';
-import { createChatPanel } from './ui/chatPanel.js?v=7';
+import { renderGameScreen } from './ui/gameView.js?v=8';
+import { createChatPanel } from './ui/chatPanel.js?v=8';
 import {
   showRulesModal,
   showMrWhiteGuessModal,
   showNoticeModal,
-} from './ui/modalView.js?v=7';
+} from './ui/modalView.js?v=8';
 // [Step 4 — Built-in WebRTC Voice & Polish] Added persistent voice controller
-import { createVoiceController } from './ui/voiceControls.js?v=7';
+import { createVoiceController } from './ui/voiceControls.js?v=8';
 
 const NAME_STORAGE_KEY = 'wspy_display_name';
 
@@ -163,6 +163,7 @@ function render() {
       onCreate: handleCreateRoom,
       onJoin: handleJoinRoom,
       onShowRules: () => showRulesModal(modalRoot),
+      onNotify: (msg, isErr) => showToast(msg, Boolean(isErr)),
     });
     return;
   }

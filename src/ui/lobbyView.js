@@ -9,6 +9,7 @@
 
 import { WORD_CATEGORIES } from '../engine/wordBank.js';
 import { CLUE_MODES, validateRoleDistribution } from '../engine/stateMachine.js';
+import { loadSavedTurnConfig, saveTurnConfig } from '../network/peerjsAdapter.js';
 
 const SAVED_PAIRS_KEY = 'wspy_saved_custom_pairs';
 
@@ -42,7 +43,8 @@ function savePairsToStorage(pairs) {
 /**
  * Renders the initial Home Screen (Create Room / Join Room).
  */
-export function renderHomeScreen(container, { initialRoomCode = '', initialName = '', isBusy = false, onCreate, onJoin, onShowRules }) {
+export function renderHomeScreen(container, { initialRoomCode = '', initialName = '', isBusy = false, onCreate, onJoin, onShowRules, onNotify }) {
+  const savedTurn = loadSavedTurnConfig();
   container.innerHTML = `
     <section class="card hero-card">
       <div class="hero-top">
@@ -95,11 +97,59 @@ export function renderHomeScreen(container, { initialRoomCode = '', initialName 
           </button>
         </form>
       </div>
+
+      <details class="panel" style="margin-top: 14px;">
+        <summary style="cursor: pointer; font-weight: 600; font-size: 0.9rem;">
+          Network Settings (Optional TURN Relay for Mobile Data / Strict NAT)
+        </summary>
+        <p class="muted small" style="margin: 8px 0;">
+          If friends on mobile data cannot connect over direct P2P, paste a free TURN server
+          (e.g. from Metered.ca) here. Both Host &amp; joining friends should use the same relay.
+        </p>
+        <div class="field-row">
+          <div class="field">
+            <label for="input-turn-url">TURN URL</label>
+            <input id="input-turn-url" type="text" placeholder="turn:global.relay.metered.ca:80" value="${escapeHtml(savedTurn?.urls || '')}" />
+          </div>
+          <div class="field">
+            <label for="input-turn-user">Username</label>
+            <input id="input-turn-user" type="text" placeholder="optional" value="${escapeHtml(savedTurn?.username || '')}" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="input-turn-pass">Credential / Password</label>
+          <input id="input-turn-pass" type="text" placeholder="optional" value="${escapeHtml(savedTurn?.credential || '')}" />
+        </div>
+        <div style="display: flex; gap: 8px;">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-save-turn">Save Relay</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-clear-turn">Clear</button>
+        </div>
+      </details>
     </section>
   `;
 
   const nameInput = container.querySelector('#input-player-name');
   const codeInput = container.querySelector('#input-room-code');
+
+  container.querySelector('#btn-save-turn').addEventListener('click', () => {
+    const urls = container.querySelector('#input-turn-url').value.trim();
+    const username = container.querySelector('#input-turn-user').value.trim();
+    const credential = container.querySelector('#input-turn-pass').value.trim();
+    if (!urls) {
+      onNotify?.('Enter a TURN URL first (or click Clear).', true);
+      return;
+    }
+    saveTurnConfig({ urls, username, credential });
+    onNotify?.('TURN relay saved for this browser!');
+  });
+
+  container.querySelector('#btn-clear-turn').addEventListener('click', () => {
+    saveTurnConfig(null);
+    container.querySelector('#input-turn-url').value = '';
+    container.querySelector('#input-turn-user').value = '';
+    container.querySelector('#input-turn-pass').value = '';
+    onNotify?.('TURN relay cleared.');
+  });
 
   container.querySelector('#btn-rules').addEventListener('click', () => {
     onShowRules?.();

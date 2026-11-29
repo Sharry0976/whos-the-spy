@@ -63,6 +63,52 @@ export function roomCodeToPeerId(roomCode) {
   return `wspy-${String(roomCode).trim().toUpperCase()}`;
 }
 
+// [Step 8 — WebRTC ICE Diagnostics & Custom TURN Relay]
+const TURN_STORAGE_KEY = 'wspy_turn_config';
+
+export function loadSavedTurnConfig() {
+  try {
+    const raw = localStorage.getItem(TURN_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed?.urls ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveTurnConfig(turnConfig) {
+  try {
+    if (!turnConfig || !turnConfig.urls) {
+      localStorage.removeItem(TURN_STORAGE_KEY);
+    } else {
+      localStorage.setItem(TURN_STORAGE_KEY, JSON.stringify(turnConfig));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function buildDefaultPeerOptions() {
+  const iceServers = [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
+  ];
+  const customTurn = loadSavedTurnConfig();
+  if (customTurn) {
+    iceServers.push({
+      urls: customTurn.urls,
+      ...(customTurn.username ? { username: customTurn.username } : {}),
+      ...(customTurn.credential ? { credential: customTurn.credential } : {}),
+    });
+  }
+  return {
+    debug: 1,
+    config: { iceServers },
+  };
+}
+
 export class PeerJSAdapter extends NetworkAdapter {
   /**
    * @param {object} [options={}]
@@ -72,10 +118,7 @@ export class PeerJSAdapter extends NetworkAdapter {
   constructor(options = {}) {
     super();
     this.PeerClass = options.PeerClass || globalThis.Peer;
-    /* [Previous Step 2 code — expanded in Step 6 with STUN servers & reconnect tracking]
-    this.peerOptions = options.peerOptions || { debug: 1 };
-    */
-    // [Step 6 — Mobile Signaling Resilience] Default STUN servers + clean reconnect state
+    /* [Previous Step 6 code — replaced in Step 8 to merge optional saved TURN server dynamically]
     this.peerOptions = options.peerOptions || {
       debug: 1,
       config: {
@@ -85,6 +128,9 @@ export class PeerJSAdapter extends NetworkAdapter {
         ],
       },
     };
+    */
+    this._customPeerOptions = options.peerOptions || null;
+    this.peerOptions = this._customPeerOptions || buildDefaultPeerOptions();
     this._manualDisconnect = false;
     this._reconnectTimer = null;
     this._reconnectAttempts = 0;
@@ -133,6 +179,9 @@ export class PeerJSAdapter extends NetworkAdapter {
   async createRoom(playerName) {
     this._requirePeerClass();
     this.disconnect();
+    if (!this._customPeerOptions) {
+      this.peerOptions = buildDefaultPeerOptions();
+    }
 
     const cleanName = String(playerName ?? '').trim();
     if (!cleanName) {
@@ -296,6 +345,9 @@ export class PeerJSAdapter extends NetworkAdapter {
   async joinRoom(roomCode, playerName) {
     this._requirePeerClass();
     this.disconnect();
+    if (!this._customPeerOptions) {
+      this.peerOptions = buildDefaultPeerOptions();
+    }
 
     const cleanCode = String(roomCode ?? '').trim().toUpperCase();
     const cleanName = String(playerName ?? '').trim();
@@ -325,17 +377,21 @@ export class PeerJSAdapter extends NetworkAdapter {
       this._reconnectAttempts = 0;
       let settled = false;
 
+      let lastIceState = 'new';
+      let gotPeerOpen = false;
+
       const timer = setTimeout(() => {
         if (!settled) {
           settled = true;
           this.disconnect();
-          reject(
-            new Error(
-              `Could not reach room ${cleanCode}. Check the code and ensure the Host is online.`
-            )
-          );
+          const detail = !gotPeerOpen
+            ? 'Could not reach PeerJS signaling server.'
+            : lastIceState === 'checking' || lastIceState === 'failed' || lastIceState === 'new'
+            ? `P2P blocked between networks (ICE: ${lastIceState}). Try the same Wi-Fi, or add a TURN relay under Network Settings.`
+            : `Host did not respond (ICE: ${lastIceState}).`;
+          reject(new Error(`Could not reach room ${cleanCode}. ${detail}`));
         }
-      }, 15000);
+      }, 22000);
 
       let joinRetries = 0;
       const maxJoinRetries = 4;
@@ -344,6 +400,21 @@ export class PeerJSAdapter extends NetworkAdapter {
         if (settled || this._manualDisconnect || peer.destroyed) return;
         const conn = peer.connect(targetPeerId, { reliable: true });
         this.hostConn = conn;
+
+        if (conn.peerConnection) {
+          lastIceState = conn.peerConnection.iceConnectionState || lastIceState;
+          conn.peerConnection.addEventListener('iceconnectionstatechange', () => {
+            lastIceState = conn.peerConnection.iceConnectionState;
+            if (!settled && (lastIceState === 'checking' || lastIceState === 'connected')) {
+              this.emit('status', {
+                status: 'connecting',
+                message: `Connecting P2P (${lastIceState})...`,
+                roomCode: cleanCode,
+                isHost: false,
+              });
+            }
+          });
+        }
 
         conn.on('open', () => {
           conn.send({
@@ -439,6 +510,7 @@ export class PeerJSAdapter extends NetworkAdapter {
       };
 
       peer.on('open', () => {
+        gotPeerOpen = true;
         this._reconnectAttempts = 0;
         if (this.hostConn) return; // already connected on initial open
         // [Step 4 — WebRTC Voice] Listen for incoming PeerJS audio calls on clients too
