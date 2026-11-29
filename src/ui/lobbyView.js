@@ -10,7 +10,6 @@
 import { WORD_CATEGORIES } from '../engine/wordBank.js';
 import { CLUE_MODES, validateRoleDistribution } from '../engine/stateMachine.js';
 import { loadSavedTurnConfig, saveTurnConfig } from '../network/peerjsAdapter.js';
-import { loadSavedWsUrl, saveWsUrl, normalizeWsUrl } from '../network/wsAdapter.js';
 
 const SAVED_PAIRS_KEY = 'wspy_saved_custom_pairs';
 
@@ -44,30 +43,15 @@ function savePairsToStorage(pairs) {
 /**
  * Renders the initial Home Screen (Create Room / Join Room).
  */
-export function renderHomeScreen(
-  container,
-  {
-    initialRoomCode = '',
-    initialName = '',
-    initialServerUrl = '',
-    isBusy = false,
-    onCreate,
-    onJoin,
-    onShowRules,
-    onNotify,
-    onServerChange,
-  }
-) {
+export function renderHomeScreen(container, { initialRoomCode = '', initialName = '', isBusy = false, onCreate, onJoin, onShowRules, onNotify }) {
   const savedTurn = loadSavedTurnConfig();
-  const activeWsUrl = initialServerUrl || loadSavedWsUrl();
-  const usingServer = Boolean(activeWsUrl);
   container.innerHTML = `
     <section class="card hero-card">
       <div class="hero-top">
         <span class="badge badge-accent">Social Deduction • 3–12 Players</span>
         <button type="button" class="btn btn-ghost btn-sm" id="btn-rules">How to Play</button>
       </div>
-      <h1>Spy Guy</h1>
+      <h1>Who's the Spy</h1>
       <p class="muted">
         Describe your secret word without giving it away. Spot the Spy (and Mr. White)
         before they blend in or guess the word!
@@ -114,34 +98,18 @@ export function renderHomeScreen(
         </form>
       </div>
 
-      <details class="panel" style="margin-top: 14px;" ${usingServer ? 'open' : ''}>
+      <details class="panel" style="margin-top: 14px;">
         <summary style="cursor: pointer; font-weight: 600; font-size: 0.9rem;">
-          Network Settings (${usingServer ? 'Dedicated WebSocket Server' : 'P2P PeerJS Mode'})
+          Network Settings (Optional TURN Relay for Mobile Data / Strict NAT)
         </summary>
-
-        <div class="field" style="margin-top: 10px;">
-          <label for="input-ws-url">Dedicated WebSocket Server URL (Phase 2 — Best for Mobile Data)</label>
-          <input
-            id="input-ws-url"
-            type="text"
-            placeholder="e.g. wss://your-spy-server.onrender.com (leave empty for PeerJS P2P)"
-            value="${escapeHtml(activeWsUrl)}"
-          />
-          <div style="display: flex; gap: 8px;">
-            <button type="button" class="btn btn-primary btn-sm" id="btn-save-ws">Use Server</button>
-            <button type="button" class="btn btn-ghost btn-sm" id="btn-clear-ws">Use P2P Mode</button>
-          </div>
-        </div>
-
-        <hr style="border: 0; border-top: 1px solid var(--border); margin: 12px 0;" />
-
-        <p class="muted small" style="margin: 0 0 8px;">
-          Optional TURN Relay (only needed in P2P mode when mobile data blocks direct P2P):
+        <p class="muted small" style="margin: 8px 0;">
+          If friends on mobile data cannot connect over direct P2P, paste a free TURN server
+          (e.g. from Metered.ca) here. Both Host &amp; joining friends should use the same relay.
         </p>
         <div class="field-row">
           <div class="field">
             <label for="input-turn-url">TURN URL</label>
-            <input id="input-turn-url" type="text" placeholder="turn:standard.relay.metered.ca:443?transport=tcp" value="${escapeHtml(savedTurn?.urls || '')}" />
+            <input id="input-turn-url" type="text" placeholder="turn:global.relay.metered.ca:80" value="${escapeHtml(savedTurn?.urls || '')}" />
           </div>
           <div class="field">
             <label for="input-turn-user">Username</label>
@@ -162,24 +130,6 @@ export function renderHomeScreen(
 
   const nameInput = container.querySelector('#input-player-name');
   const codeInput = container.querySelector('#input-room-code');
-
-  container.querySelector('#btn-save-ws').addEventListener('click', () => {
-    const clean = normalizeWsUrl(container.querySelector('#input-ws-url').value);
-    if (!clean) {
-      onNotify?.('Enter a WebSocket server URL (or click Use P2P Mode).', true);
-      return;
-    }
-    saveWsUrl(clean);
-    onServerChange?.(clean);
-    onNotify?.(`Switched to Dedicated Server: ${clean}`);
-  });
-
-  container.querySelector('#btn-clear-ws').addEventListener('click', () => {
-    saveWsUrl('');
-    container.querySelector('#input-ws-url').value = '';
-    onServerChange?.('');
-    onNotify?.('Switched to PeerJS P2P mode.');
-  });
 
   container.querySelector('#btn-save-turn').addEventListener('click', () => {
     const urls = container.querySelector('#input-turn-url').value.trim();
@@ -220,7 +170,7 @@ export function renderHomeScreen(
  */
 export function renderLobbyScreen(
   container,
-  { publicState, privateState, serverUrl = '', onDispatch, onLeave, onNotify, onShowRules }
+  { publicState, privateState, onDispatch, onLeave, onNotify, onShowRules }
 ) {
   const me = publicState.players.find((p) => p.id === privateState.playerId);
   const isHost = Boolean(me?.isHost);
@@ -438,16 +388,14 @@ export function renderLobbyScreen(
   `;
 
   // Wire Lobby Actions
-  const inviteParams = new URLSearchParams({ room: roomCode });
-  if (serverUrl) {
-    inviteParams.set('server', serverUrl);
-  }
-  const inviteUrl = `${window.location.origin}${window.location.pathname}?${inviteParams.toString()}`;
+  const inviteUrl = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(
+    roomCode
+  )}`;
 
   container.querySelector('#btn-share-invite')?.addEventListener('click', async () => {
     try {
       await navigator.share({
-        title: 'Join my Spy Guy room!',
+        title: "Join my Who's the Spy room!",
         text: `Room code: ${roomCode}`,
         url: inviteUrl,
       });

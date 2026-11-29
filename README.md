@@ -1,4 +1,4 @@
-# Spy Guy — Multiplayer Web Game
+# Who's the Spy — Multiplayer Web Game
 
 A social deduction party game for **3–12 players** built with **Vanilla ES Modules**, **PeerJS WebRTC** (data + optional microphone voice), and a **transport-agnostic pure Game Engine**.
 
@@ -27,20 +27,8 @@ Serve the folder via Live Server or Python HTTP server and open:
 - `tests/ui.test.html` — Gameplay UI, Chat, & Modal tests
 - `tests/voice.test.html` — WebRTC Voice controller & PTT tests
 
-## Phase 2: Dedicated Node.js + WebSocket Server (Best for Mobile Data)
-Phase 2 is built in `server/server.js`, `server/roomManager.js`, and `src/network/wsAdapter.js` using the unchanged `src/engine/` modules.
-
-### Run Locally (with Node.js 18+)
-```bash
-npm install
-npm start
-```
-Then open `http://localhost:3000` and enter `ws://localhost:3000` under **Network Settings** (or host on Render/Railway).
-
-### Deploy Server Free on Render.com (for GitHub Pages Frontend)
-1. Push this repo to GitHub.
-2. On [render.com](https://render.com), create a **New Web Service** connected to your repo:
-   - **Build Command:** `npm install`
-   - **Start Command:** `npm start`
-3. Copy your Render URL (e.g. `https://whos-the-spy-xxxx.onrender.com`), open your GitHub Pages site (`Network Settings`), paste `wss://whos-the-spy-xxxx.onrender.com`, and click **Use Server**.
-4. Invite links automatically include `?room=CODE&server=wss://...` so friends connect with zero setup!
+## Phase 2 Migration (Dedicated Node.js Server)
+To move off P2P hosting onto a dedicated server:
+1. Import the unchanged `src/engine/` modules in Node.js (`applyAction` + `getViewForPlayer`).
+2. Implement `src/network/wsAdapter.js` following the `NetworkAdapter` contract in `src/network/adapter.js`.
+3. Swap `PeerJSAdapter` for `WebSocketAdapter` in `src/main.js`.

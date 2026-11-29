@@ -237,19 +237,6 @@ export function createVoiceController({ adapter, onNotify, getUserMedia }) {
   function renderBar() {
     if (!containerEl) return;
 
-    // [Step 9 — Phase 2 WebSocket Mode] WebRTC peer mesh is only active in PeerJS P2P mode
-    if (typeof adapter.getPeerInstance !== 'function') {
-      containerEl.innerHTML = `
-        <div class="card voice-bar">
-          <div class="voice-bar-left">
-            <span class="badge badge-accent">Dedicated Server Mode</span>
-            <span class="muted small">Using WebSocket room sync — use Live Room Chat or Discord for voice.</span>
-          </div>
-        </div>
-      `;
-      return;
-    }
-
     const effectiveMuted = pttEnabled ? !pttHeld : muted;
 
     containerEl.innerHTML = `
@@ -430,8 +417,8 @@ export function createVoiceController({ adapter, onNotify, getUserMedia }) {
     containerEl?.querySelector('#btn-hold-ptt')?.classList.remove('is-talking');
   };
 
-  let unsubRoster = adapter.on?.('voice-roster', onVoiceRoster);
-  let unsubCall = adapter.on?.('incoming-call', onIncomingCall);
+  const unsubRoster = adapter.on?.('voice-roster', onVoiceRoster);
+  const unsubCall = adapter.on?.('incoming-call', onIncomingCall);
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
 
@@ -441,17 +428,6 @@ export function createVoiceController({ adapter, onNotify, getUserMedia }) {
       containerEl = container;
       roster = adapter.getVoicePeers?.() || roster;
       renderBar();
-    },
-    // [Step 9] Allow switching between PeerJSAdapter and WebSocketAdapter dynamically
-    setAdapter(nextAdapter) {
-      if (adapter === nextAdapter) return;
-      leaveVoice({ notifyAdapter: false });
-      unsubRoster?.();
-      unsubCall?.();
-      adapter = nextAdapter;
-      unsubRoster = adapter.on?.('voice-roster', onVoiceRoster);
-      unsubCall = adapter.on?.('incoming-call', onIncomingCall);
-      if (containerEl) renderBar();
     },
     joinVoice,
     leaveVoice,
