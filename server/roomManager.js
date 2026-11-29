@@ -180,15 +180,19 @@ export function createRoomManager() {
       }
 
       const nextHost = remaining.find((p) => p.connected) || remaining[0];
-      const promotedPlayers = room.state.players.map((p) =>
-        p.id === nextHost.id ? { ...p, isHost: true } : p
-      );
+      const promotedPlayers = room.state.players.map((p) => {
+        if (p.id === nextHost.id) return { ...p, isHost: true };
+        if (p.id === playerId) return { ...p, isHost: false };
+        return p;
+      });
       const nextStateBase = { ...room.state, players: promotedPlayers };
       const res = applyAction(nextStateBase, nextHost.id, {
         type: 'REMOVE_PLAYER',
         payload: { targetId: playerId },
       });
-      room.state = res.ok ? res.nextState : { ...nextStateBase, players: remaining };
+      room.state = res.ok
+        ? res.nextState
+        : { ...nextStateBase, players: promotedPlayers.filter((p) => p.id !== playerId) };
       touch(room);
       return { ok: true, deleted: false, newHostId: nextHost.id };
     },
