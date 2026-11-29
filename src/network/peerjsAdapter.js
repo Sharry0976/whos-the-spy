@@ -89,6 +89,8 @@ export class PeerJSAdapter extends NetworkAdapter {
     this._reconnectTimer = null;
     this._reconnectAttempts = 0;
     this._boundResumeHandler = null;
+    // [Step 7 — Mobile Wake Lock & Hardened Join] Keep mobile screen awake while hosting/playing
+    this._wakeLock = null;
 
     const identity = getOrCreateSessionIdentity();
     this.sessionToken = identity.sessionToken;
@@ -213,6 +215,7 @@ export class PeerJSAdapter extends NetworkAdapter {
           this.peerIdByPlayerId.set(this.playerId, hostPeerId);
 
           this._attachResumeReconnect();
+          this._acquireWakeLock();
           this.emit('status', {
             status: 'connected',
             message: `Hosting room ${roomCode}`,
@@ -238,16 +241,29 @@ export class PeerJSAdapter extends NetworkAdapter {
       peer.on('call', (call) => this.emit('incoming-call', { call }));
 
       peer.on('error', (err) => {
+        const errType = err?.type || 'unknown';
         const msg =
-          err?.type === 'unavailable-id'
+          errType === 'unavailable-id'
             ? 'Room code collision — please try creating again.'
-            : err?.message || 'PeerJS host error.';
+            : `[${errType}] ${err?.message || 'PeerJS host error.'}`;
         if (!settled) {
           settled = true;
           clearTimeout(timer);
           reject(new Error(msg));
         } else {
-          this.emit('error', { message: msg });
+          // [Step 7] On transient signaling drops after room open, retry cleanly
+          const transientTypes = new Set([
+            'network',
+            'server-error',
+            'socket-error',
+            'socket-closed',
+            'unavailable-id',
+          ]);
+          if (transientTypes.has(errType)) {
+            this._scheduleSignalingReconnect(true);
+          } else {
+            this.emit('error', { message: msg });
+          }
         }
       });
 
@@ -321,13 +337,11 @@ export class PeerJSAdapter extends NetworkAdapter {
         }
       }, 15000);
 
-      peer.on('open', () => {
-        this._reconnectAttempts = 0;
-        if (this.hostConn) return; // already connected on initial open
-        // [Step 4 — WebRTC Voice] Listen for incoming PeerJS audio calls on clients too
-        peer.on('call', (call) => this.emit('incoming-call', { call }));
-        this._attachResumeReconnect();
+      let joinRetries = 0;
+      const maxJoinRetries = 4;
 
+      const attemptConnectToHost = () => {
+        if (settled || this._manualDisconnect || peer.destroyed) return;
         const conn = peer.connect(targetPeerId, { reliable: true });
         this.hostConn = conn;
 
@@ -353,6 +367,7 @@ export class PeerJSAdapter extends NetworkAdapter {
             if (!settled) {
               settled = true;
               clearTimeout(timer);
+              this._acquireWakeLock();
               this.emit('status', {
                 status: 'connected',
                 message: `Joined room ${cleanCode}`,
@@ -398,9 +413,8 @@ export class PeerJSAdapter extends NetworkAdapter {
 
         conn.on('close', () => {
           if (!settled) {
-            settled = true;
-            clearTimeout(timer);
-            reject(new Error('Connection to host closed before joining.'));
+            // If host closed/was temporarily unavailable while backgrounded, retry handled by peer-unavailable/timer
+            return;
           } else {
             this.emit('status', {
               status: 'disconnected',
@@ -422,13 +436,36 @@ export class PeerJSAdapter extends NetworkAdapter {
             this.emit('error', { message: msg });
           }
         });
+      };
+
+      peer.on('open', () => {
+        this._reconnectAttempts = 0;
+        if (this.hostConn) return; // already connected on initial open
+        // [Step 4 — WebRTC Voice] Listen for incoming PeerJS audio calls on clients too
+        peer.on('call', (call) => this.emit('incoming-call', { call }));
+        this._attachResumeReconnect();
+        attemptConnectToHost();
       });
 
       peer.on('error', (err) => {
+        const errType = err?.type || 'unknown';
+        // [Step 7] Retry briefly if host phone just switched apps while sharing link
+        if (!settled && errType === 'peer-unavailable' && joinRetries < maxJoinRetries) {
+          joinRetries += 1;
+          this.emit('status', {
+            status: 'connecting',
+            message: `Waiting for room ${cleanCode} (${joinRetries}/${maxJoinRetries})...`,
+            roomCode: cleanCode,
+            isHost: false,
+          });
+          setTimeout(attemptConnectToHost, 1800);
+          return;
+        }
+
         const msg =
-          err?.type === 'peer-unavailable'
-            ? `Room "${cleanCode}" was not found. Check the code with your host.`
-            : err?.message || 'PeerJS client error.';
+          errType === 'peer-unavailable'
+            ? `Room "${cleanCode}" was not found. Make sure the Host tab stays open on their screen.`
+            : `[${errType}] ${err?.message || 'PeerJS client error.'}`;
         if (!settled) {
           settled = true;
           clearTimeout(timer);
@@ -716,19 +753,97 @@ export class PeerJSAdapter extends NetworkAdapter {
     return this.roomCode ? [roomCodeToPeerId(this.roomCode)] : [];
   }
 
+  async _acquireWakeLock() {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.wakeLock?.request && !this._wakeLock) {
+        this._wakeLock = await navigator.wakeLock.request('screen');
+        this._wakeLock.addEventListener?.('release', () => {
+          this._wakeLock = null;
+        });
+      }
+    } catch {
+      // Wake lock not supported or battery saver active
+    }
+  }
+
+  _releaseWakeLock() {
+    try {
+      this._wakeLock?.release?.();
+    } catch {
+      // ignore
+    }
+    this._wakeLock = null;
+  }
+
   /**
-   * [Step 6 — Mobile Signaling Resilience]
+   * [Step 7] Re-creates a destroyed Host Peer under the same room code while keeping hostState intact.
+   * @private
+   */
+  _recreateHostPeer() {
+    if (this._manualDisconnect || !this.isHost || !this.roomCode || !this.hostState) return;
+    const hostPeerId = roomCodeToPeerId(this.roomCode);
+    const peer = new this.PeerClass(hostPeerId, this.peerOptions);
+    this.peer = peer;
+
+    peer.on('open', () => {
+      this._reconnectAttempts = 0;
+      this.emit('status', {
+        status: 'connected',
+        message: `Hosting room ${this.roomCode}`,
+        roomCode: this.roomCode,
+        isHost: true,
+      });
+    });
+    peer.on('connection', (conn) => this._handleIncomingClient(conn));
+    peer.on('call', (call) => this.emit('incoming-call', { call }));
+    peer.on('disconnected', () => this._scheduleSignalingReconnect(true));
+    peer.on('error', (err) => {
+      if (
+        ['network', 'server-error', 'socket-error', 'socket-closed', 'unavailable-id'].includes(
+          err?.type
+        )
+      ) {
+        this._scheduleSignalingReconnect(true);
+      }
+    });
+  }
+
+  /** [Step 7] Manual reconnect trigger from UI status pill. */
+  reconnectNow() {
+    if (this._manualDisconnect || !this.roomCode) return;
+    this._reconnectAttempts = 0;
+    if (!this.peer || this.peer.destroyed) {
+      if (this.isHost) this._recreateHostPeer();
+      return;
+    }
+    if (this.peer.disconnected && typeof this.peer.reconnect === 'function') {
+      this.emit('status', {
+        status: 'reconnecting',
+        message: 'Reconnecting...',
+        roomCode: this.roomCode,
+        isHost: this.isHost,
+      });
+      try {
+        this.peer.reconnect();
+      } catch {
+        if (this.isHost) this._recreateHostPeer();
+      }
+    }
+  }
+
+  /**
+   * [Step 6 & Step 7 — Mobile Signaling Resilience]
    * Automatically reconnects the PeerJS signaling WebSocket when mobile browsers
    * suspend background tabs or drop idle sockets, preserving the same room code.
    * @private
    */
   _scheduleSignalingReconnect(isHost) {
-    if (this._manualDisconnect || !this.peer || this.peer.destroyed) return;
+    if (this._manualDisconnect || !this.roomCode) return;
 
     if (this._reconnectAttempts >= 6) {
       this.emit('status', {
         status: 'disconnected',
-        message: 'Lost connection to PeerJS signaling server.',
+        message: 'Connection lost — tap Reconnect',
         roomCode: this.roomCode,
         isHost,
       });
@@ -737,17 +852,21 @@ export class PeerJSAdapter extends NetworkAdapter {
 
     this.emit('status', {
       status: 'reconnecting',
-      message: 'Reconnecting signaling...',
+      message: 'Reconnecting...',
       roomCode: this.roomCode,
       isHost,
     });
 
     if (this._reconnectTimer) clearTimeout(this._reconnectTimer);
-    const delayMs = Math.min(10000, 1000 * 2 ** this._reconnectAttempts);
+    const delayMs = Math.min(8000, 1000 * 2 ** this._reconnectAttempts);
     this._reconnectAttempts += 1;
 
     this._reconnectTimer = setTimeout(() => {
-      if (this._manualDisconnect || !this.peer || this.peer.destroyed) return;
+      if (this._manualDisconnect) return;
+      if (!this.peer || this.peer.destroyed) {
+        if (isHost) this._recreateHostPeer();
+        return;
+      }
       if (this.peer.disconnected && typeof this.peer.reconnect === 'function') {
         try {
           this.peer.reconnect();
@@ -765,19 +884,12 @@ export class PeerJSAdapter extends NetworkAdapter {
 
     this._boundResumeHandler = () => {
       if (document.visibilityState === 'hidden') return;
-      if (
-        !this._manualDisconnect &&
-        this.peer &&
-        !this.peer.destroyed &&
-        this.peer.disconnected &&
-        typeof this.peer.reconnect === 'function'
-      ) {
-        this._reconnectAttempts = 0;
-        try {
-          this.peer.reconnect();
-        } catch {
-          this._scheduleSignalingReconnect(this.isHost);
-        }
+      if (this._manualDisconnect) return;
+      this._acquireWakeLock();
+      if (this.peer && !this.peer.destroyed && this.peer.disconnected) {
+        this.reconnectNow();
+      } else if ((!this.peer || this.peer.destroyed) && this.isHost && this.hostState) {
+        this._recreateHostPeer();
       }
     };
 
@@ -801,6 +913,7 @@ export class PeerJSAdapter extends NetworkAdapter {
       this._reconnectTimer = null;
     }
     this._detachResumeReconnect();
+    this._releaseWakeLock();
 
     for (const conn of this.connectionsByPlayerId.values()) {
       try {

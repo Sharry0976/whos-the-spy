@@ -4,14 +4,14 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Who's the Spy — Multiplayer Party Game</title>
-  <link rel="stylesheet" href="./styles/main.css" />
+  <link rel="stylesheet" href="./styles/main.css?v=7" />
   <!-- [Step 2] PeerJS CDN for Phase 1 zero-backend WebRTC Data + Voice -->
   <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 </head>
 <body>
   <div class="app-shell">
     <header class="topbar">
-      <div class="brand">Who's the Spy</div>
+      <div class="brand">Who's the Spy <span class="muted small">v7</span></div>
       <div id="connection-status" class="status-pill">Not in a room</div>
     </header>
 
@@ -22,7 +22,7 @@
 
   <div id="modal-root" class="modal-backdrop" hidden></div>
 
-  <!-- [Step 2] Main ES Module bootstrap -->
-  <script type="module" src="./src/main.js"></script>
+  <!-- [Step 2 & Step 7] Main ES Module bootstrap (cache-busted for GitHub Pages) -->
+  <script type="module" src="./src/main.js?v=7"></script>
 </body>
 </html>

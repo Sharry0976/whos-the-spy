@@ -211,5 +211,28 @@ export async function runAllNetworkTests() {
     host.disconnect();
   });
 
+  // [Step 7 — Mobile Wake Lock & Hardened Join] Client retries peer-unavailable if Host is waking up
+  await runTest('PeerJSAdapter: Client retries peer-unavailable while Host recovers', async () => {
+    const MockPeer = createMockPeerClass();
+    const host = new PeerJSAdapter({ PeerClass: MockPeer });
+    const client = new PeerJSAdapter({ PeerClass: MockPeer });
+    client.playerId = 'p-retry-1';
+    client.sessionToken = 'tok-retry-1';
+
+    const { roomCode } = await host.createRoom('Alex');
+    const hostPeer = host.getPeerInstance();
+    // Simulate host temporarily destroyed while backgrounded, then recovering 900ms later
+    hostPeer.destroy();
+
+    setTimeout(() => {
+      host.reconnectNow();
+    }, 900);
+
+    const joined = await client.joinRoom(roomCode, 'Sam');
+    assertEqual(joined.roomCode, roomCode);
+    client.disconnect();
+    host.disconnect();
+  });
+
   return results;
 }

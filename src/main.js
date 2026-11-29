@@ -6,12 +6,10 @@
  * - Routes between Home Screen, Lobby Screen, and (in Step 3) Gameplay Screen
  */
 
+/* [Previous Step 2-4 imports — updated with ?v=7 cache-busting for GitHub Pages in Step 7]
 import { PeerJSAdapter } from './network/peerjsAdapter.js';
-// [Step 2] Phase 2 server migration only swaps PeerJSAdapter above for WebSocketAdapter:
-// import { WebSocketAdapter } from './network/wsAdapter.js';
 import { PHASES } from './engine/stateMachine.js';
 import { renderHomeScreen, renderLobbyScreen } from './ui/lobbyView.js';
-// [Step 3 — Core Gameplay UI & Webchat] Added gameplay, persistent chat, and modal views
 import { renderGameScreen } from './ui/gameView.js';
 import { createChatPanel } from './ui/chatPanel.js';
 import {
@@ -19,8 +17,23 @@ import {
   showMrWhiteGuessModal,
   showNoticeModal,
 } from './ui/modalView.js';
-// [Step 4 — Built-in WebRTC Voice & Polish] Added persistent voice controller
 import { createVoiceController } from './ui/voiceControls.js';
+*/
+import { PeerJSAdapter } from './network/peerjsAdapter.js?v=7';
+// [Step 2] Phase 2 server migration only swaps PeerJSAdapter above for WebSocketAdapter:
+// import { WebSocketAdapter } from './network/wsAdapter.js';
+import { PHASES } from './engine/stateMachine.js?v=7';
+import { renderHomeScreen, renderLobbyScreen } from './ui/lobbyView.js?v=7';
+// [Step 3 — Core Gameplay UI & Webchat] Added gameplay, persistent chat, and modal views
+import { renderGameScreen } from './ui/gameView.js?v=7';
+import { createChatPanel } from './ui/chatPanel.js?v=7';
+import {
+  showRulesModal,
+  showMrWhiteGuessModal,
+  showNoticeModal,
+} from './ui/modalView.js?v=7';
+// [Step 4 — Built-in WebRTC Voice & Polish] Added persistent voice controller
+import { createVoiceController } from './ui/voiceControls.js?v=7';
 
 const NAME_STORAGE_KEY = 'wspy_display_name';
 
@@ -318,7 +331,14 @@ adapter.on('status', (info) => {
       onConfirm: handleLeaveRoom,
     });
   } else if (info.status === 'disconnected') {
-    setStatusBadge('Disconnected', 'is-error');
+    setStatusBadge(info.message || 'Disconnected (Tap to retry)', 'is-error');
+  }
+});
+
+// [Step 7] Allow tapping the red/amber status pill on mobile to manually trigger reconnect
+statusEl.addEventListener('click', () => {
+  if (statusEl.classList.contains('is-error') || statusEl.textContent.includes('Reconnect')) {
+    adapter.reconnectNow?.();
   }
 });
 

@@ -158,11 +158,21 @@ export function renderLobbyScreen(
             <div class="room-code-display">${escapeHtml(roomCode)}</div>
           </div>
           <div class="lobby-header-actions">
+            ${
+              typeof navigator !== 'undefined' && navigator.share
+                ? '<button type="button" class="btn btn-primary btn-sm" id="btn-share-invite">Share Invite</button>'
+                : ''
+            }
             <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-invite">Copy Invite Link</button>
             <button type="button" class="btn btn-ghost btn-sm" id="btn-lobby-rules">Rules</button>
             <button type="button" class="btn btn-danger-ghost btn-sm" id="btn-leave-room">Leave</button>
           </div>
         </div>
+        ${
+          isHost
+            ? '<p class="muted small" style="margin:8px 0 0;">Keep this tab open while friends join (switching apps on phones pauses the room until you return).</p>'
+            : ''
+        }
       </div>
 
       <div class="lobby-grid">
@@ -328,15 +338,28 @@ export function renderLobbyScreen(
   `;
 
   // Wire Lobby Actions
-  container.querySelector('#btn-copy-invite').addEventListener('click', async () => {
-    const url = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(
-      roomCode
-    )}`;
+  const inviteUrl = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(
+    roomCode
+  )}`;
+
+  container.querySelector('#btn-share-invite')?.addEventListener('click', async () => {
     try {
-      await navigator.clipboard.writeText(url);
+      await navigator.share({
+        title: "Join my Who's the Spy room!",
+        text: `Room code: ${roomCode}`,
+        url: inviteUrl,
+      });
+    } catch {
+      // User dismissed share sheet
+    }
+  });
+
+  container.querySelector('#btn-copy-invite').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(inviteUrl);
       onNotify?.(`Copied invite link for room ${roomCode}!`);
     } catch {
-      onNotify?.(`Share this link: ${url}`);
+      onNotify?.(`Share this link: ${inviteUrl}`);
     }
   });
 
