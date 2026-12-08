@@ -234,5 +234,97 @@ export async function runAllNetworkTests() {
     host.disconnect();
   });
 
+  await runTest('PeerJSAdapter: Community bank spoiler-free sync & saveCustomPairsOnEnd lifecycle', async () => {
+    const MockPeer = createMockPeerClass();
+    const serverStore = [{ wordA: 'Espresso', wordB: 'Americano' }];
+    const fetchCalls = [];
+    const mockFetch = async (url, init = {}) => {
+      fetchCalls.push({ url, method: init.method || 'GET', keepalive: Boolean(init.keepalive), body: init.body });
+      if ((init.method || 'GET') === 'POST') {
+        const parsed = JSON.parse(init.body);
+        const before = serverStore.length;
+        for (const p of parsed.pairs) {
+          if (!serverStore.some((s) => s.wordA === p.wordA && s.wordB === p.wordB)) {
+            serverStore.push(p);
+          }
+        }
+        return {
+          ok: true,
+          json: async () => ({ count: serverStore.length, addedCount: serverStore.length - before, pairs: serverStore }),
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({ count: serverStore.length, pairs: serverStore }),
+      };
+    };
+
+    const host = new PeerJSAdapter({
+      PeerClass: MockPeer,
+      backendUrl: 'https://bank.example.test',
+      fetchFn: mockFetch,
+    });
+    const c1 = new PeerJSAdapter({ PeerClass: MockPeer });
+    c1.playerId = 'p-c1';
+    c1.sessionToken = 'tok-c1';
+
+    let hostView = null;
+    let c1View = null;
+    host.on('state', (v) => (hostView = v));
+    c1.on('state', (v) => (c1View = v));
+
+    const { roomCode } = await host.createRoom('Alex');
+    await wait(30);
+    await c1.joinRoom(roomCode, 'Bob');
+    await wait(30);
+
+    // Client sees communityWordCount without raw saved words
+    assertEqual(hostView.publicState.communityWordCount, 1, 'Host loaded server count');
+    assertEqual(c1View.publicState.communityWordCount, 1, 'Client sees server count');
+    assert(!('communityPairs' in c1View.publicState), 'Server saved pairs remain hidden from client');
+
+    // Enable saveCustomPairsOnEnd & add custom pair
+    host.dispatch({ type: 'UPDATE_SETTINGS', payload: { saveCustomPairsOnEnd: true } });
+    c1.dispatch({ type: 'ADD_CUSTOM_PAIR', payload: { wordA: 'Mango', wordB: 'Papaya' } });
+    await wait(40);
+
+    // Manual SAVE_CUSTOM_PAIRS_TO_SERVER saves Mango/Papaya
+    host.dispatch({ type: 'SAVE_CUSTOM_PAIRS_TO_SERVER' });
+    await wait(40);
+    assertEqual(serverStore.length, 2, 'Manual save persisted Mango/Papaya');
+
+    // Add another unsaved pair and simulate client disconnecting (last remote client leaves)
+    c1.dispatch({ type: 'ADD_CUSTOM_PAIR', payload: { wordA: 'Lychee', wordB: 'Rambutan' } });
+    await wait(40);
+    c1.disconnect();
+    await wait(60);
+    assertEqual(serverStore.length, 3, 'All-clients-disconnected auto-saved Lychee/Rambutan');
+
+    // Add one more unsaved pair and simulate Host disconnecting (calls keepalive save)
+    host.dispatch({ type: 'ADD_CUSTOM_PAIR', payload: { wordA: 'Kiwi', wordB: 'Fig' } });
+    await wait(40);
+    host.disconnect();
+    await wait(40);
+    assertEqual(serverStore.length, 4, 'Host disconnect auto-saved Kiwi/Fig');
+    assert(fetchCalls.some((c) => c.method === 'POST' && c.keepalive === true), 'Host disconnect uses keepalive fetch');
+  });
+
+  await runTest('PeerJSAdapter: Reconnect emits status.reconnected = true', async () => {
+    const MockPeer = createMockPeerClass();
+    const host = new PeerJSAdapter({ PeerClass: MockPeer });
+    const events = [];
+    host.on('status', (s) => events.push(s));
+
+    await host.createRoom('Alex');
+    const peer = host.getPeerInstance();
+    peer.disconnected = true;
+    peer._emit('disconnected');
+
+    await wait(1150);
+    const reconn = events.filter((e) => e.status === 'connected').pop();
+    assert(reconn?.reconnected === true, 'Reconnected signaling should emit reconnected: true');
+    host.disconnect();
+  });
+
   return results;
 }

@@ -449,6 +449,99 @@ export function runAllEngineTests() {
     assert(!rejectedLate.ok, 'Spoken clue capture cannot execute during DISCUSSION_VOTE');
   });
 
+  // [Upgrades 2, 3, 4] Spy Knows Role mode, Expanded 102-pair deck, and Server Community Words
+  test('WordBank: expanded 102 built-in tight pairs and 50/50 orientation flip', () => {
+    assertEqual(BUILTIN_WORD_PAIRS.length, 102, 'Expected 60 + 42 = 102 built-in word pairs');
+    const cats = new Set(BUILTIN_WORD_PAIRS.map((p) => p.category));
+    assertEqual(cats.size, 6, 'All 6 built-in categories present');
+    for (const c of cats) {
+      assertEqual(
+        BUILTIN_WORD_PAIRS.filter((p) => p.category === c).length,
+        17,
+        `Category ${c} should have 17 pairs (10 + 7)`
+      );
+    }
+
+    const joinedText = BUILTIN_WORD_PAIRS.map((p) => `${p.wordA}/${p.wordB}`).join('|');
+    for (const pairStr of ['Espresso/Americano', 'Biryani/Pulao', 'Turtle/Tortoise', 'Router/Modem', 'Trailer/Teaser']) {
+      assert(joinedText.includes(pairStr), `Missing expanded pair ${pairStr}`);
+    }
+
+    const samplePair = BUILTIN_WORD_PAIRS[0];
+    const rLow = assignRolesAndTurnOrder(
+      ['p1', 'p2', 'p3'],
+      { spyCount: 1, mrWhiteEnabled: false },
+      samplePair,
+      () => 0.1
+    );
+    const rHigh = assignRolesAndTurnOrder(
+      ['p1', 'p2', 'p3'],
+      { spyCount: 1, mrWhiteEnabled: false },
+      samplePair,
+      () => 0.9
+    );
+    const spyIdLow = Object.entries(rLow.rolesByPlayerId).find(([, r]) => r === ROLES.SPY)[0];
+    const spyIdHigh = Object.entries(rHigh.rolesByPlayerId).find(([, r]) => r === ROLES.SPY)[0];
+    const civIdLow = Object.entries(rLow.rolesByPlayerId).find(([, r]) => r === ROLES.CIVILIAN)[0];
+    assert(rLow.wordsByPlayerId[spyIdLow] !== rHigh.wordsByPlayerId[spyIdHigh], '50/50 orientation flip must alternate Spy word');
+    assert(rLow.wordsByPlayerId[civIdLow], 'Civilian word assigned');
+  });
+
+  test('SpyKnowsRole: off hides role, on exposes isSpy ONLY to Spies', () => {
+    let stateOff = createLobbyWithPlayers(['A', 'B', 'C', 'D'], { spyKnowsRole: false });
+    stateOff = applyAction(stateOff, 'p1', { type: 'START_GAME' }, { rng: () => 0 }).nextState;
+    const spyIdOff = Object.entries(stateOff.secretAssignments.rolesByPlayerId).find(([, r]) => r === ROLES.SPY)[0];
+    const civIdOff = Object.entries(stateOff.secretAssignments.rolesByPlayerId).find(([, r]) => r === ROLES.CIVILIAN)[0];
+    assertEqual(getViewForPlayer(stateOff, spyIdOff).privateState.isSpy, false, 'Classic mode never leaks spy role');
+    assertEqual(getViewForPlayer(stateOff, civIdOff).privateState.isSpy, false);
+
+    // Non-host cannot toggle spyKnowsRole
+    let stateOn = createLobbyWithPlayers(['A', 'B', 'C', 'D']);
+    const nonHostTry = applyAction(stateOn, 'p2', { type: 'UPDATE_SETTINGS', payload: { spyKnowsRole: true } });
+    assert(!nonHostTry.ok, 'Non-host cannot toggle spyKnowsRole');
+
+    stateOn = applyAction(stateOn, 'p1', { type: 'UPDATE_SETTINGS', payload: { spyKnowsRole: true } }).nextState;
+    stateOn = applyAction(stateOn, 'p1', { type: 'START_GAME' }, { rng: () => 0 }).nextState;
+    const spyIdOn = Object.entries(stateOn.secretAssignments.rolesByPlayerId).find(([, r]) => r === ROLES.SPY)[0];
+    const civIdOn = Object.entries(stateOn.secretAssignments.rolesByPlayerId).find(([, r]) => r === ROLES.CIVILIAN)[0];
+    assertEqual(getViewForPlayer(stateOn, spyIdOn).privateState.isSpy, true, 'Spy sees isSpy=true when mode enabled');
+    assertEqual(getViewForPlayer(stateOn, civIdOn).privateState.isSpy, false, 'Civilian stays completely oblivious');
+  });
+
+  test('CommunityWords: spoiler-free count, category filters, and saveCustomPairsOnEnd', () => {
+    let state = createLobbyWithPlayers(['A', 'B', 'C'], { category: 'community', saveCustomPairsOnEnd: true });
+    assertEqual(state.settings.saveCustomPairsOnEnd, true);
+
+    // Fails when community bank empty
+    const emptyStart = applyAction(state, 'p1', { type: 'START_GAME' });
+    assert(!emptyStart.ok, 'Empty community deck should block START_GAME');
+
+    // Load community pairs onto server/host state
+    state = applyAction(state, 'p1', {
+      type: 'SET_COMMUNITY_PAIRS',
+      payload: {
+        pairs: [{ id: 'srv-1', wordA: 'Eclipse', wordB: 'Solstice', source: 'community' }],
+      },
+    }).nextState;
+
+    const p2View = getViewForPlayer(state, 'p2');
+    assertEqual(p2View.publicState.communityWordCount, 1, 'Clients see count only');
+    assert(!('communityPairs' in p2View.publicState), 'Clients must NEVER receive saved community words list');
+    assert(!('communityPairs' in p2View.privateState), 'Private view must not expose community words');
+
+    const okStart = applyAction(state, 'p1', { type: 'START_GAME' }, { rng: () => 0 });
+    assert(okStart.ok, okStart.error);
+    const words = Object.values(okStart.nextState.secretAssignments.wordsByPlayerId);
+    assert(words.includes('Eclipse') && words.includes('Solstice'), 'Picks word pair from community deck');
+
+    // Switch to all-community succeeds
+    let mixState = applyAction(state, 'p1', {
+      type: 'UPDATE_SETTINGS',
+      payload: { category: 'all-community' },
+    }).nextState;
+    assert(applyAction(mixState, 'p1', { type: 'START_GAME' }, { rng: () => 0 }).ok, 'all-community works cleanly');
+  });
+
   const results = [];
   for (const t of tests) {
     try {

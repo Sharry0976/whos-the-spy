@@ -28,6 +28,8 @@ import { pickWordPair, validateWordPair } from './wordBank.js';
 export const DEFAULT_SETTINGS = Object.freeze({
   spyCount: 1,
   mrWhiteEnabled: false,
+  spyKnowsRole: false,
+  saveCustomPairsOnEnd: false,
   clueMode: CLUE_MODES.BOTH,
   category: 'all',
   allowSelfVote: false,
@@ -194,6 +196,8 @@ export function createInitialState({ roomCode, hostPlayer, settings = {} }) {
       },
     ],
     customPairs: [],
+    communityPairs: [],
+    communityWordCount: 0,
     nextCustomPairSeq: 1,
     usedPairIds: [],
     secretAssignments: null,
@@ -497,6 +501,7 @@ export function applyAction(state, actorId, action, options = {}) {
         wordA: check.wordA,
         wordB: check.wordB,
         submittedBy: actorId,
+        savedToServer: false,
       };
 
       return ok({
@@ -542,6 +547,12 @@ export function applyAction(state, actorId, action, options = {}) {
       }
       if (payload.mrWhiteEnabled !== undefined) {
         nextSettings.mrWhiteEnabled = Boolean(payload.mrWhiteEnabled);
+      }
+      if (payload.spyKnowsRole !== undefined) {
+        nextSettings.spyKnowsRole = Boolean(payload.spyKnowsRole);
+      }
+      if (payload.saveCustomPairsOnEnd !== undefined) {
+        nextSettings.saveCustomPairsOnEnd = Boolean(payload.saveCustomPairsOnEnd);
       }
       if (payload.clueMode !== undefined) {
         if (!Object.values(CLUE_MODES).includes(payload.clueMode)) {
@@ -591,6 +602,7 @@ export function applyAction(state, actorId, action, options = {}) {
           rng,
           activePlayerIds,
           preferNonSubmitter: state.settings.preferNonSubmitterCustomPairs,
+          communityPairs: state.communityPairs || [],
         }
       );
       if (!pairResult.ok) {
@@ -908,6 +920,40 @@ export function applyAction(state, actorId, action, options = {}) {
         mrWhiteShowdown: false,
         winner: null,
         winReason: null,
+      });
+    }
+
+    case 'SET_COMMUNITY_PAIRS': {
+      if (!actor?.isHost) {
+        return fail('Only the host can sync server word bank state.');
+      }
+      const nextPairs = Array.isArray(payload.pairs) ? payload.pairs : state.communityPairs;
+      const nextCount =
+        typeof payload.count === 'number' ? payload.count : nextPairs.length;
+      return ok({
+        ...state,
+        communityPairs: nextPairs,
+        communityWordCount: nextCount,
+      });
+    }
+
+    case 'MARK_CUSTOM_PAIRS_SAVED': {
+      if (!actor?.isHost) {
+        return fail('Only the host can mark custom pairs as saved.');
+      }
+      const savedIds = new Set(Array.isArray(payload.pairIds) ? payload.pairIds : []);
+      const nextCustom = state.customPairs.map((p) =>
+        savedIds.has(p.id) ? { ...p, savedToServer: true } : p
+      );
+      return ok({
+        ...state,
+        customPairs: nextCustom,
+        ...(typeof payload.communityWordCount === 'number'
+          ? { communityWordCount: payload.communityWordCount }
+          : {}),
+        ...(Array.isArray(payload.communityPairs)
+          ? { communityPairs: payload.communityPairs }
+          : {}),
       });
     }
 

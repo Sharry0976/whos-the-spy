@@ -164,6 +164,9 @@ function render() {
       onJoin: handleJoinRoom,
       onShowRules: () => showRulesModal(modalRoot),
       onNotify: (msg, isErr) => showToast(msg, Boolean(isErr)),
+      onBackendChange: (url) => {
+        adapter.setBackendUrl?.(url);
+      },
     });
     return;
   }
@@ -311,6 +314,10 @@ adapter.on('chat', (message) => {
 
 adapter.on('error', ({ message }) => {
   showToast(message, true);
+});
+
+adapter.on('notice', ({ message, isError }) => {
+  if (message) showToast(message, Boolean(isError));
 });
 
 adapter.on('status', (info) => {

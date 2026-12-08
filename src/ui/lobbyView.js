@@ -10,6 +10,7 @@
 import { WORD_CATEGORIES } from '../engine/wordBank.js';
 import { CLUE_MODES, validateRoleDistribution } from '../engine/stateMachine.js';
 import { loadSavedTurnConfig, saveTurnConfig } from '../network/peerjsAdapter.js';
+import { loadSavedBackendUrl, saveBackendUrl } from '../network/communityApi.js';
 
 const SAVED_PAIRS_KEY = 'wspy_saved_custom_pairs';
 
@@ -43,8 +44,21 @@ function savePairsToStorage(pairs) {
 /**
  * Renders the initial Home Screen (Create Room / Join Room).
  */
-export function renderHomeScreen(container, { initialRoomCode = '', initialName = '', isBusy = false, onCreate, onJoin, onShowRules, onNotify }) {
+export function renderHomeScreen(
+  container,
+  {
+    initialRoomCode = '',
+    initialName = '',
+    isBusy = false,
+    onCreate,
+    onJoin,
+    onShowRules,
+    onNotify,
+    onBackendChange,
+  }
+) {
   const savedTurn = loadSavedTurnConfig();
+  const savedBackendUrl = loadSavedBackendUrl();
   container.innerHTML = `
     <section class="card hero-card">
       <div class="hero-top">
@@ -124,6 +138,18 @@ export function renderHomeScreen(container, { initialRoomCode = '', initialName 
           <button type="button" class="btn btn-secondary btn-sm" id="btn-save-turn">Save Relay</button>
           <button type="button" class="btn btn-ghost btn-sm" id="btn-clear-turn">Clear</button>
         </div>
+        <hr style="border: 0; border-top: 1px solid var(--border); margin: 12px 0;" />
+        <p class="muted small" style="margin: 6px 0;">
+          Optional Backend API URL (for saving &amp; reusing community custom words on a server; static GitHub Pages cannot persist files on its own).
+        </p>
+        <div class="field">
+          <label for="input-backend-url">Backend Server URL</label>
+          <input id="input-backend-url" type="text" placeholder="https://your-server.onrender.com" value="${escapeHtml(savedBackendUrl)}" />
+        </div>
+        <div style="display: flex; gap: 8px;">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-save-backend">Save Server URL</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-clear-backend">Clear</button>
+        </div>
       </details>
     </section>
   `;
@@ -151,6 +177,24 @@ export function renderHomeScreen(container, { initialRoomCode = '', initialName 
     onNotify?.('TURN relay cleared.');
   });
 
+  container.querySelector('#btn-save-backend').addEventListener('click', () => {
+    const url = container.querySelector('#input-backend-url').value.trim();
+    if (!url) {
+      onNotify?.('Enter a Backend Server URL first (or click Clear).', true);
+      return;
+    }
+    saveBackendUrl(url);
+    onBackendChange?.(loadSavedBackendUrl());
+    onNotify?.('Backend Server URL saved!');
+  });
+
+  container.querySelector('#btn-clear-backend').addEventListener('click', () => {
+    saveBackendUrl('');
+    container.querySelector('#input-backend-url').value = '';
+    onBackendChange?.('');
+    onNotify?.('Backend Server URL cleared.');
+  });
+
   container.querySelector('#btn-rules').addEventListener('click', () => {
     onShowRules?.();
   });
@@ -174,22 +218,26 @@ export function renderLobbyScreen(
 ) {
   const me = publicState.players.find((p) => p.id === privateState.playerId);
   const isHost = Boolean(me?.isHost);
-  const { settings, players, roomCode, customWordCount } = publicState;
+  const { settings, players, roomCode, customWordCount, communityWordCount = 0 } = publicState;
 
   const dist = validateRoleDistribution(
     players.length,
     settings.spyCount,
     settings.mrWhiteEnabled
   );
+  const categoryLower = String(settings.category || '').toLowerCase();
   const customDeckEmpty =
-    settings.category.toLowerCase() === 'custom' && customWordCount === 0;
+    (categoryLower === 'custom' && customWordCount === 0) ||
+    (categoryLower === 'community' && communityWordCount === 0);
   const canStart = isHost && dist.ok && !customDeckEmpty;
 
   let startHint = '';
   if (!dist.ok) {
     startHint = dist.error;
-  } else if (customDeckEmpty) {
+  } else if (categoryLower === 'custom' && customWordCount === 0) {
     startHint = 'Add at least 1 custom word pair or switch Word Category.';
+  } else if (categoryLower === 'community' && communityWordCount === 0) {
+    startHint = 'No server saved words available yet, or switch Word Category.';
   } else {
     startHint = `Ready: ${dist.civilianCount} Civilian(s), ${dist.spyCount} Spy(s)${
       dist.mrWhiteCount ? ', 1 Mr. White' : ''
@@ -197,7 +245,7 @@ export function renderLobbyScreen(
   }
 
   const savedLocalPairs = loadSavedPairsFromStorage();
-  const categoryOptions = ['all', 'built-in', 'custom', ...WORD_CATEGORIES];
+  const categoryOptions = ['all', 'built-in', 'custom', 'community', 'all-community', ...WORD_CATEGORIES];
 
   container.innerHTML = `
     <section class="lobby-layout">
@@ -298,6 +346,10 @@ export function renderLobbyScreen(
                         ? 'Built-in Database Only'
                         : cat === 'custom'
                         ? `Custom Words Only (${customWordCount})`
+                        : cat === 'community'
+                        ? `Server Saved Words Only (${communityWordCount})`
+                        : cat === 'all-community'
+                        ? `All + Server Saved (${communityWordCount} Saved)`
                         : cat;
                     const selected =
                       settings.category.toLowerCase() === cat.toLowerCase() ? 'selected' : '';
@@ -326,6 +378,20 @@ export function renderLobbyScreen(
                 settings.preferNonSubmitterCustomPairs ? 'checked' : ''
               } ${isHost ? '' : 'disabled'} />
               <span>Avoid custom pairs submitted by active players</span>
+            </label>
+
+            <label class="checkbox-row">
+              <input type="checkbox" id="set-spy-knows-role" ${
+                settings.spyKnowsRole ? 'checked' : ''
+              } ${isHost ? '' : 'disabled'} />
+              <span>Spies know they are Spies</span>
+            </label>
+
+            <label class="checkbox-row">
+              <input type="checkbox" id="set-save-custom-end" ${
+                settings.saveCustomPairsOnEnd ? 'checked' : ''
+              } ${isHost ? '' : 'disabled'} />
+              <span>Save room custom words to server bank before room ends</span>
             </label>
           </div>
 
@@ -366,6 +432,13 @@ export function renderLobbyScreen(
           <button type="button" class="btn btn-ghost btn-xs" id="btn-load-local" ${
             savedLocalPairs.length === 0 ? 'disabled' : ''
           }>Load Saved (${savedLocalPairs.length})</button>
+          ${
+            isHost
+              ? `<button type="button" class="btn btn-secondary btn-xs" id="btn-save-custom-server" ${
+                  customWordCount === 0 ? 'disabled' : ''
+                }>Save to Server</button>`
+              : ''
+          }
         </div>
 
         ${
@@ -445,6 +518,15 @@ export function renderLobbyScreen(
     });
     container.querySelector('#set-non-submitter').addEventListener('change', (e) => {
       syncSetting({ preferNonSubmitterCustomPairs: e.target.checked });
+    });
+    container.querySelector('#set-spy-knows-role').addEventListener('change', (e) => {
+      syncSetting({ spyKnowsRole: e.target.checked });
+    });
+    container.querySelector('#set-save-custom-end').addEventListener('change', (e) => {
+      syncSetting({ saveCustomPairsOnEnd: e.target.checked });
+    });
+    container.querySelector('#btn-save-custom-server')?.addEventListener('click', () => {
+      onDispatch({ type: 'SAVE_CUSTOM_PAIRS_TO_SERVER' });
     });
     container.querySelector('#btn-start-game').addEventListener('click', () => {
       onDispatch({ type: 'START_GAME' });

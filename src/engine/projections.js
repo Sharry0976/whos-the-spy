@@ -36,6 +36,10 @@ export function getViewForPlayer(state, playerId) {
       isSpectator: Boolean(p.isSpectator),
     })),
     customWordCount: (state.customPairs || []).length,
+    communityWordCount: Math.max(
+      state.communityWordCount || 0,
+      (state.communityPairs || []).length
+    ),
     turnOrder: [...state.turnOrder],
     currentTurnIndex: state.currentTurnIndex,
     clues: state.clues.map((c) => ({ ...c })),
@@ -60,6 +64,10 @@ export function getViewForPlayer(state, playerId) {
   const privateState = {
     playerId,
     isMrWhite: isInActiveRound && myRole === ROLES.MR_WHITE,
+    isSpy:
+      Boolean(state.settings?.spyKnowsRole) &&
+      isInActiveRound &&
+      myRole === ROLES.SPY,
     word: isInActiveRound ? secrets.wordsByPlayerId[playerId] ?? null : null,
     myVoteTargetId: state.votesByVoterId?.[playerId] ?? null,
     myCustomPairs: (state.customPairs || [])

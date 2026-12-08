@@ -481,6 +481,11 @@ select:focus {
   transform: scale(0.99);
 }
 
+.secret-reveal-card.is-spy-revealed {
+  border-color: #f59e0b;
+  background: linear-gradient(135deg, #42270a 0%, #1c1933 100%);
+}
+
 .secret-reveal-eyebrow {
   font-size: 0.75rem;
   letter-spacing: 0.14em;
@@ -499,6 +504,11 @@ select:focus {
 .hold-peek-btn.is-revealed {
   background: #22c55e;
   color: #052e16;
+}
+
+.hold-peek-btn.is-spy-revealed {
+  background: #f59e0b;
+  color: #2a1402;
 }
 
 .deal-footer {
@@ -841,6 +851,16 @@ select:focus {
 .voice-peer-pill.is-speaking .voice-dot {
   background: #22c55e;
   box-shadow: 0 0 8px #22c55e;
+}
+
+.voice-peer-pill.is-failed {
+  border-color: #ef4444;
+  background: rgba(239, 68, 68, 0.14);
+  color: #fecaca;
+}
+
+.voice-peer-pill.is-failed .voice-dot {
+  background: #ef4444;
 }
 
 /* ============================================================================

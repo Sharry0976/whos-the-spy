@@ -54,22 +54,31 @@ function formatPhaseBadge(phase) {
   return labels[phase] || phase;
 }
 
-function bindHoldToReveal(buttonEl, labelEl, { isSpectator, isMrWhite, word, defaultPrompt }) {
+function bindHoldToReveal(
+  buttonEl,
+  labelEl,
+  { isSpectator, isMrWhite, isSpy = false, word, defaultPrompt }
+) {
   if (!buttonEl || !labelEl) return;
 
   const secretText = isSpectator
     ? 'Spectating this round'
     : isMrWhite
     ? 'You are Mr. White — Bluff!'
+    : isSpy
+    ? `You are a Spy — ${word || '—'}`
     : word || '—';
 
   const reveal = (e) => {
     e.preventDefault();
     buttonEl.classList.add('is-revealed');
+    if (isSpy && !isSpectator && !isMrWhite) {
+      buttonEl.classList.add('is-spy-revealed');
+    }
     labelEl.textContent = secretText;
   };
   const hide = () => {
-    buttonEl.classList.remove('is-revealed');
+    buttonEl.classList.remove('is-revealed', 'is-spy-revealed');
     labelEl.textContent = defaultPrompt;
   };
 
@@ -162,6 +171,7 @@ export function renderGameScreen(
         <span class="badge">Round ${publicState.round}</span>
         <span class="badge">${escapeHtml(formatPhaseBadge(publicState.phase))}</span>
         <span class="badge">${alivePlayers.length} Alive</span>
+        ${publicState.settings?.spyKnowsRole ? '<span class="badge badge-warn">Spy Knows Role</span>' : ''}
         ${isSpectator ? '<span class="badge badge-warn">Spectating</span>' : ''}
       </div>
       <div class="game-top-actions">
@@ -573,7 +583,14 @@ export function renderGameScreen(
 
         ${
           isHost
-            ? `<button type="button" class="btn btn-primary btn-full" id="btn-play-again">Play Again (Return to Lobby)</button>`
+            ? `<div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px;">
+                <button type="button" class="btn btn-primary" style="flex: 1;" id="btn-play-again">Play Again (Return to Lobby)</button>
+                ${
+                  publicState.customWordCount > 0
+                    ? '<button type="button" class="btn btn-secondary" id="btn-gameover-save-server">Save Custom Words to Server</button>'
+                    : ''
+                }
+              </div>`
             : '<p class="muted small">Waiting for Host to return to Lobby...</p>'
         }
       </div>
@@ -599,6 +616,7 @@ export function renderGameScreen(
       {
         isSpectator,
         isMrWhite: privateState.isMrWhite,
+        isSpy: privateState.isSpy,
         word: privateState.word,
         defaultPrompt: 'Hold to Peek Word',
       }
@@ -622,6 +640,7 @@ export function renderGameScreen(
       {
         isSpectator,
         isMrWhite: privateState.isMrWhite,
+        isSpy: privateState.isSpy,
         word: privateState.word,
         defaultPrompt: 'Press & Hold to Reveal',
       }
@@ -763,6 +782,9 @@ export function renderGameScreen(
   if (publicState.phase === PHASES.GAME_OVER) {
     container.querySelector('#btn-play-again')?.addEventListener('click', () => {
       onDispatch({ type: 'PLAY_AGAIN' });
+    });
+    container.querySelector('#btn-gameover-save-server')?.addEventListener('click', () => {
+      onDispatch({ type: 'SAVE_CUSTOM_PAIRS_TO_SERVER' });
     });
   }
 }

@@ -12,6 +12,13 @@
 import { NetworkAdapter } from './adapter.js';
 import { createInitialState, applyAction } from '../engine/gameEngine.js';
 import { getViewForPlayer } from '../engine/projections.js';
+import { PHASES } from '../engine/stateMachine.js';
+import {
+  fetchCommunityPairs,
+  saveCommunityPairs,
+  loadSavedBackendUrl,
+  normalizeBackendUrl,
+} from './communityApi.js';
 
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const SESSION_TOKEN_KEY = 'wspy_session_token';
@@ -89,12 +96,17 @@ export function saveTurnConfig(turnConfig) {
   }
 }
 
-function buildDefaultPeerOptions() {
+function buildDefaultPeerOptions(serverIceServers = []) {
   const iceServers = [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
     { urls: 'stun:stun2.l.google.com:19302' },
   ];
+  if (Array.isArray(serverIceServers)) {
+    for (const entry of serverIceServers) {
+      if (entry?.urls) iceServers.push(entry);
+    }
+  }
   const customTurn = loadSavedTurnConfig();
   if (customTurn) {
     iceServers.push({
@@ -114,29 +126,34 @@ export class PeerJSAdapter extends NetworkAdapter {
    * @param {object} [options={}]
    * @param {Function} [options.PeerClass] - Defaults to globalThis.Peer (from PeerJS CDN)
    * @param {object} [options.peerOptions] - Optional PeerJS configuration (host, port, iceServers)
+   * @param {Array<object>} [options.serverIceServers] - Optional backend-provided ICE servers
+   * @param {string} [options.backendUrl] - Optional backend API URL for community word bank
+   * @param {Function} [options.fetchFn] - Optional fetch implementation for tests
+   * @param {Function} [options.onPersistCustomPairs] - Optional persistence callback for tests
    */
   constructor(options = {}) {
     super();
     this.PeerClass = options.PeerClass || globalThis.Peer;
-    /* [Previous Step 6 code — replaced in Step 8 to merge optional saved TURN server dynamically]
-    this.peerOptions = options.peerOptions || {
-      debug: 1,
-      config: {
-        iceServers: [
-          { urls: 'stun:stun.l.google.com:19302' },
-          { urls: 'stun:stun1.l.google.com:19302' },
-        ],
-      },
-    };
-    */
+    this.serverIceServers = Array.isArray(options.serverIceServers)
+      ? options.serverIceServers
+      : [];
+    this.backendUrl =
+      options.backendUrl !== undefined
+        ? normalizeBackendUrl(options.backendUrl)
+        : loadSavedBackendUrl();
+    this.fetchFn = options.fetchFn || globalThis.fetch;
+    this.onPersistCustomPairs = options.onPersistCustomPairs || null;
     this._customPeerOptions = options.peerOptions || null;
-    this.peerOptions = this._customPeerOptions || buildDefaultPeerOptions();
+    this.peerOptions =
+      this._customPeerOptions || buildDefaultPeerOptions(this.serverIceServers);
     this._manualDisconnect = false;
     this._reconnectTimer = null;
     this._reconnectAttempts = 0;
     this._boundResumeHandler = null;
     // [Step 7 — Mobile Wake Lock & Hardened Join] Keep mobile screen awake while hosting/playing
     this._wakeLock = null;
+    this._hadClientsInRoom = false;
+    this._savingCustomPairs = false;
 
     const identity = getOrCreateSessionIdentity();
     this.sessionToken = identity.sessionToken;
@@ -180,7 +197,7 @@ export class PeerJSAdapter extends NetworkAdapter {
     this._requirePeerClass();
     this.disconnect();
     if (!this._customPeerOptions) {
-      this.peerOptions = buildDefaultPeerOptions();
+      this.peerOptions = buildDefaultPeerOptions(this.serverIceServers);
     }
 
     const cleanName = String(playerName ?? '').trim();
@@ -268,17 +285,20 @@ export class PeerJSAdapter extends NetworkAdapter {
           this._acquireWakeLock();
           this.emit('status', {
             status: 'connected',
+            reconnected: false,
             message: `Hosting room ${roomCode}`,
             roomCode,
             isHost: true,
           });
           this._emitHostView();
+          this._loadCommunityBankOnHost();
           resolve({ roomCode, playerId: this.playerId });
           return;
         }
 
         this.emit('status', {
           status: 'connected',
+          reconnected: true,
           message: `Hosting room ${roomCode}`,
           roomCode,
           isHost: true,
@@ -347,7 +367,7 @@ export class PeerJSAdapter extends NetworkAdapter {
     this._requirePeerClass();
     this.disconnect();
     if (!this._customPeerOptions) {
-      this.peerOptions = buildDefaultPeerOptions();
+      this.peerOptions = buildDefaultPeerOptions(this.serverIceServers);
     }
 
     const cleanCode = String(roomCode ?? '').trim().toUpperCase();
@@ -444,6 +464,7 @@ export class PeerJSAdapter extends NetworkAdapter {
               this._acquireWakeLock();
               this.emit('status', {
                 status: 'connected',
+                reconnected: false,
                 message: `Joined room ${cleanCode}`,
                 roomCode: cleanCode,
                 isHost: false,
@@ -482,6 +503,14 @@ export class PeerJSAdapter extends NetworkAdapter {
           if (packet.type === 'VOICE_ROSTER') {
             this.voiceRoster = Array.isArray(packet.peers) ? packet.peers : [];
             this.emit('voice-roster', this.voiceRoster);
+            return;
+          }
+
+          if (packet.type === 'VOICE_SIGNAL') {
+            this.emit('voice-signal', {
+              fromId: packet.fromId,
+              signal: packet.signal,
+            });
           }
         });
 
@@ -516,8 +545,18 @@ export class PeerJSAdapter extends NetworkAdapter {
 
       peer.on('open', () => {
         gotPeerOpen = true;
+        const wasReconnect = Boolean(this.hostConn);
         this._reconnectAttempts = 0;
-        if (this.hostConn) return; // already connected on initial open
+        if (wasReconnect) {
+          this.emit('status', {
+            status: 'connected',
+            reconnected: true,
+            message: `Joined room ${cleanCode}`,
+            roomCode: cleanCode,
+            isHost: false,
+          });
+          return;
+        }
         // [Step 4 — WebRTC Voice] Listen for incoming PeerJS audio calls on clients too
         peer.on('call', (call) => this.emit('incoming-call', { call }));
         this._attachResumeReconnect();
@@ -604,6 +643,7 @@ export class PeerJSAdapter extends NetworkAdapter {
         this.connectionsByPlayerId.set(resolvedId, conn);
         this.playerIdByPeerId.set(conn.peer, resolvedId);
         this.peerIdByPlayerId.set(resolvedId, conn.peer);
+        this._hadClientsInRoom = true;
 
         conn.send({
           type: 'WELCOME',
@@ -626,8 +666,16 @@ export class PeerJSAdapter extends NetworkAdapter {
           conn.send({ type: 'ACTION_ERROR', error: res.error });
           return;
         }
+        const prevPhase = this.hostState.phase;
         this.hostState = res.nextState;
         this._broadcastState();
+        if (
+          prevPhase !== PHASES.GAME_OVER &&
+          this.hostState.phase === PHASES.GAME_OVER &&
+          this.hostState.settings?.saveCustomPairsOnEnd
+        ) {
+          this.saveRoomCustomPairs({ manual: false });
+        }
         return;
       }
 
@@ -639,6 +687,12 @@ export class PeerJSAdapter extends NetworkAdapter {
       // [Step 4 — WebRTC Voice] Update voice roster when a client joins/leaves voice
       if (packet.type === 'VOICE_STATUS') {
         this._updateHostVoiceRoster(actorId, Boolean(packet.joined));
+        return;
+      }
+
+      // [Upgrade 1 — Native WebRTC Signaling over DataChannel] Relay offer/answer/ICE to target peer
+      if (packet.type === 'VOICE_SIGNAL') {
+        this._relayVoiceSignal(actorId, packet.targetId, packet.signal);
       }
     });
 
@@ -665,6 +719,13 @@ export class PeerJSAdapter extends NetworkAdapter {
         if (res.ok) {
           this.hostState = res.nextState;
           this._broadcastState();
+        }
+        if (
+          this._hadClientsInRoom &&
+          this.connectionsByPlayerId.size === 0 &&
+          this.hostState.settings?.saveCustomPairsOnEnd
+        ) {
+          this.saveRoomCustomPairs({ manual: false });
         }
       }
     });
@@ -720,13 +781,25 @@ export class PeerJSAdapter extends NetworkAdapter {
   dispatch(action) {
     if (this.isHost) {
       if (!this.hostState) return;
+      if (action?.type === 'SAVE_CUSTOM_PAIRS_TO_SERVER') {
+        this.saveRoomCustomPairs({ manual: true });
+        return;
+      }
       const res = applyAction(this.hostState, this.playerId, action);
       if (!res.ok) {
         this.emit('error', { message: res.error });
         return;
       }
+      const prevPhase = this.hostState.phase;
       this.hostState = res.nextState;
       this._broadcastState();
+      if (
+        prevPhase !== PHASES.GAME_OVER &&
+        this.hostState.phase === PHASES.GAME_OVER &&
+        this.hostState.settings?.saveCustomPairsOnEnd
+      ) {
+        this.saveRoomCustomPairs({ manual: false });
+      }
       return;
     }
 
@@ -822,6 +895,121 @@ export class PeerJSAdapter extends NetworkAdapter {
     return [...this.voiceRoster];
   }
 
+  /** Returns merged ICE servers (default STUN + server ICE + browser saved TURN). */
+  getIceServers() {
+    const servers = this.peerOptions?.config?.iceServers;
+    return Array.isArray(servers) ? [...servers] : [];
+  }
+
+  /** Updates backend API URL dynamically from Network Settings. */
+  setBackendUrl(url) {
+    this.backendUrl = normalizeBackendUrl(url);
+    if (this.isHost && this.hostState) {
+      this._loadCommunityBankOnHost();
+    }
+  }
+
+  _relayVoiceSignal(fromId, targetId, signal) {
+    if (!targetId || !signal) return;
+    if (targetId === this.playerId) {
+      this.emit('voice-signal', { fromId, signal });
+      return;
+    }
+    const targetConn = this.connectionsByPlayerId.get(targetId);
+    if (targetConn && targetConn.open) {
+      targetConn.send({ type: 'VOICE_SIGNAL', fromId, signal });
+    }
+  }
+
+  /** Relays a WebRTC signaling message (offer/answer/candidate) to another player. */
+  sendVoiceSignal(targetId, signal) {
+    if (this.isHost) {
+      this._relayVoiceSignal(this.playerId, targetId, signal);
+      return;
+    }
+    if (this.hostConn && this.hostConn.open) {
+      this.hostConn.send({ type: 'VOICE_SIGNAL', targetId, signal });
+    }
+  }
+
+  async _loadCommunityBankOnHost() {
+    if (!this.isHost || !this.hostState || !this.backendUrl) return;
+    const res = await fetchCommunityPairs(this.backendUrl, this.fetchFn);
+    if (!res.ok || !this.hostState) return;
+    const applied = applyAction(this.hostState, this.playerId, {
+      type: 'SET_COMMUNITY_PAIRS',
+      payload: { pairs: res.pairs, count: res.count },
+    });
+    if (applied.ok) {
+      this.hostState = applied.nextState;
+      this._broadcastState();
+    }
+  }
+
+  /**
+   * Persists unsaved room custom pairs to the configured backend (or test hook).
+   */
+  async saveRoomCustomPairs({ manual = false, keepalive = false } = {}) {
+    if (!this.isHost || !this.hostState) return { ok: false };
+    const unsaved = (this.hostState.customPairs || []).filter((p) => !p.savedToServer);
+    if (unsaved.length === 0) {
+      if (manual) {
+        this.emit('notice', { message: 'All room custom pairs are already saved.' });
+      }
+      return { ok: true, count: this.hostState.communityWordCount || 0, addedCount: 0 };
+    }
+    if (this._savingCustomPairs) return { ok: false };
+    this._savingCustomPairs = true;
+
+    try {
+      let result;
+      if (this.onPersistCustomPairs) {
+        result = await this.onPersistCustomPairs(unsaved, {
+          roomCode: this.roomCode,
+          keepalive,
+        });
+      } else {
+        result = await saveCommunityPairs(this.backendUrl, unsaved, {
+          fetchFn: this.fetchFn,
+          keepalive,
+        });
+      }
+
+      if (!result?.ok) {
+        if (manual) {
+          this.emit('error', {
+            message: result?.error || 'Failed to save custom words to server.',
+          });
+        }
+        return result || { ok: false };
+      }
+
+      if (this.hostState) {
+        const applied = applyAction(this.hostState, this.playerId, {
+          type: 'MARK_CUSTOM_PAIRS_SAVED',
+          payload: {
+            pairIds: unsaved.map((p) => p.id),
+            communityWordCount: result.count,
+            communityPairs: result.pairs,
+          },
+        });
+        if (applied.ok) {
+          this.hostState = applied.nextState;
+          this._broadcastState();
+        }
+      }
+
+      if (manual) {
+        this.emit('notice', {
+          message: `Saved ${unsaved.length} custom pair(s) to server bank!`,
+        });
+      }
+      return result;
+    } finally {
+      this._savingCustomPairs = false;
+    }
+  }
+
   /** Returns known peer IDs for other players. */
   getRemotePeerIds() {
     if (this.isHost) {
@@ -868,6 +1056,7 @@ export class PeerJSAdapter extends NetworkAdapter {
       this._reconnectAttempts = 0;
       this.emit('status', {
         status: 'connected',
+        reconnected: true,
         message: `Hosting room ${this.roomCode}`,
         roomCode: this.roomCode,
         isHost: true,
@@ -985,6 +1174,14 @@ export class PeerJSAdapter extends NetworkAdapter {
   }
 
   disconnect() {
+    if (
+      this.isHost &&
+      this.hostState?.settings?.saveCustomPairsOnEnd &&
+      (this.hostState.customPairs || []).some((p) => !p.savedToServer)
+    ) {
+      this.saveRoomCustomPairs({ manual: false, keepalive: true });
+    }
+
     // [Step 6] Mark manual disconnect so auto-reconnect stops cleanly
     this._manualDisconnect = true;
     if (this._reconnectTimer) {
@@ -993,6 +1190,7 @@ export class PeerJSAdapter extends NetworkAdapter {
     }
     this._detachResumeReconnect();
     this._releaseWakeLock();
+    this._hadClientsInRoom = false;
 
     for (const conn of this.connectionsByPlayerId.values()) {
       try {
